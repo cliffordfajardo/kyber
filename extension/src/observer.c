@@ -302,6 +302,7 @@ static bool cap_may_set = false;	/* a plan called what could set a setting or th
 static bool cap_hidden = false; /* a plan read rows its role may not see all of (note_hidden) */
 static List *cap_types = NIL;	/* every type looked into for the relations of its composite types: see type_relations */
 static int	cap_type_relations = 0;	/* how many of cap_depends are those */
+static List *cap_fns = NIL;	/* the functions the plans named, by their PROCOID hash values (a plan's invalItems) */
 static List *cap_watches = NIL;	/* catalog entries they depended on: a cache's id, then a hash value, in turn */
 static char *cap_refused = NULL;
 static StringInfo key_buf = NULL;
@@ -338,6 +339,7 @@ typedef struct KyberCaptureFrame
 	bool		cap_hidden;
 	List	   *cap_types;
 	int			cap_type_relations;
+	List	   *cap_fns;
 	List	   *cap_watches;
 	char	   *cap_refused;
 	StringInfo	key_buf;
@@ -386,6 +388,7 @@ typedef struct PlanVerdict
 	Oid		   *types;			/* the types of the plan's values that are not Postgres's own: see made_type */
 	int			ntypes;
 	uint64		epoch;			/* verdict_epoch as it was worked out */
+	uint64		watched_in;		/* the capture (generation) its watches last went into: see note_plan_watches */
 } PlanVerdict;
 
 static HTAB *plan_verdicts = NULL;
@@ -4969,9 +4972,6 @@ plan_verdict(PlannedStmt *stmt)
 		{
 			MemoryContextCallback *cb;
 
-			/* A keyed probe's plan may come here with no capture: what it watches is what the statement's run registered. */
-			if (cap_cxt)
-				note_plan_watches(stmt);
 			/* The entry goes with the plan's memory: asked for first, so that an entry is never left without it. */
 			cb = MemoryContextAllocZero(GetMemoryChunkContext(stmt), sizeof(MemoryContextCallback));
 			v = hash_search(plan_verdicts, &stmt, HASH_ENTER, &found);
@@ -4982,6 +4982,7 @@ plan_verdict(PlannedStmt *stmt)
 			v->nrtable = list_length(stmt->rtable);
 			v->nrelations = list_length(stmt->relationOids);
 			v->len = stmt->stmt_len;
+			v->watched_in = 0;
 			cb->func = forget_verdict;
 			cb->arg = stmt;
 			MemoryContextRegisterResetCallback(GetMemoryChunkContext(stmt), cb);
@@ -5004,6 +5005,12 @@ plan_verdict(PlannedStmt *stmt)
 		v->types = kept_types;
 		v->ntypes = ntypes;
 		v->epoch = epoch;
+	}
+	/* Into every capture that runs it, once, and not only the one that worked it out: a run past its bound is held to its own watches (kyber_capture_watch_list). A keyed probe's plan may come here with no capture: what it watches is what the statement's run registered. */
+	if (cap_cxt && v->watched_in != generation)
+	{
+		note_plan_watches(stmt);
+		v->watched_in = generation;
 	}
 	return v;
 }
@@ -5651,6 +5658,14 @@ note_depends(PlannedStmt *stmt, ParamListInfo params)
 	bool		over;
 	int			i;
 
+	/* Every function the plan calls or inlined that is not Postgres's own, which its plan cache would plan again for. */
+	foreach(lc, stmt->invalItems)
+	{
+		PlanInvalItem *item = lfirst(lc);
+
+		if (item->cacheId == PROCOID)
+			cap_fns = list_append_unique_int(cap_fns, (int) item->hashValue);
+	}
 	foreach(lc, stmt->relationOids)
 	{
 		Oid			relid = lfirst_oid(lc);
@@ -5945,6 +5960,7 @@ kyber_capture_push(void)
 	saved_cap.cap_hidden = cap_hidden;
 	saved_cap.cap_types = cap_types;
 	saved_cap.cap_type_relations = cap_type_relations;
+	saved_cap.cap_fns = cap_fns;
 	saved_cap.cap_watches = cap_watches;
 	saved_cap.cap_refused = cap_refused;
 	saved_cap.key_buf = key_buf;
@@ -5971,6 +5987,7 @@ kyber_capture_push(void)
 	cap_hidden = false;
 	cap_types = NIL;
 	cap_type_relations = 0;
+	cap_fns = NIL;
 	cap_watches = NIL;
 	cap_refused = NULL;
 	cap_sources = NIL;
@@ -6037,6 +6054,7 @@ kyber_capture_pop(void)
 	cap_hidden = saved_cap.cap_hidden;
 	cap_types = saved_cap.cap_types;
 	cap_type_relations = saved_cap.cap_type_relations;
+	cap_fns = saved_cap.cap_fns;
 	cap_watches = saved_cap.cap_watches;
 	cap_refused = saved_cap.cap_refused;
 	key_buf = saved_cap.key_buf;
@@ -6068,6 +6086,28 @@ kyber_capture_depends(MemoryContext cxt, bool *complete)
 	return depends;
 }
 
+/* The catalog entries this run's plans depended on so far that no plan names (note_watch), a cache's id and then a hash value in turn, copied into `cxt`. */
+List *
+kyber_capture_watch_list(MemoryContext cxt)
+{
+	MemoryContext old = MemoryContextSwitchTo(cxt);
+	List	   *watches = list_copy(cap_watches);
+
+	MemoryContextSwitchTo(old);
+	return watches;
+}
+
+/* The functions this run's plans named so far (note_depends), by their PROCOID hash values, copied into `cxt`. A function a PL/pgSQL expression calls, which no plan runs, is not among them. */
+List *
+kyber_capture_functions(MemoryContext cxt)
+{
+	MemoryContext old = MemoryContextSwitchTo(cxt);
+	List	   *fns = list_copy(cap_fns);
+
+	MemoryContextSwitchTo(old);
+	return fns;
+}
+
 /* What kyber_capture_depends says of its relations: whether they are every one the plans named, and whether a plan called a function with a body of its own, past which a table's shape can be depended on unseen. */
 void
 kyber_capture_depends_shape(bool *held, bool *bodies)
@@ -6093,6 +6133,7 @@ kyber_capture_reset(void)
 	cap_hidden = false;
 	cap_types = NIL;
 	cap_type_relations = 0;
+	cap_fns = NIL;
 	cap_watches = NIL;
 	cap_refused = NULL;
 	cap_sources = NIL;

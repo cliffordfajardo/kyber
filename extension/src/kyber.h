@@ -126,6 +126,8 @@ extern int kyber_extend_faults;
 extern int kyber_check_pause;
 /* How long the settle step waits between the two things it asks of a transaction, from kyber.settle_pause, so that a test can commit the transaction in between. */
 extern int kyber_settle_pause;
+/* The first of the advisory locks the worker takes and lets go of at points of a batch, from kyber.gates, so that a test can hold it there and commit. */
+extern int kyber_gates;
 /* How long a family probe's pass waits once it has read its rows, from kyber.family_pause, so that a test sees a pass as long as a slow server's. */
 extern int kyber_family_pause;
 /* How long the worker stops at the end of each run alone, counted as time the machine kept it from the CPU, from kyber.preempt_pause, so that a test sees what the share charges such a run. */
@@ -165,6 +167,8 @@ extern void kyber_capture_resume(bool prev, int saved_starts);
 extern void kyber_capture_push(void);
 extern void kyber_capture_pop(void);
 extern List *kyber_capture_depends(MemoryContext cxt, bool *complete);
+extern List *kyber_capture_functions(MemoryContext cxt);
+extern List *kyber_capture_watch_list(MemoryContext cxt);
 extern void kyber_capture_depends_shape(bool *held, bool *bodies);
 extern void kyber_capture_reset(void);
 extern void kyber_capture_next_run(void);
@@ -342,6 +346,9 @@ extern void kyber_hold_loss_window_table(Oid relid);
 extern void kyber_tick_wait_for_flush(void);
 extern bool kyber_tick_windowed(void);
 extern bool kyber_any_coalesced(void);
+
+/* references.c: a foreign key onto kyber's tables takes a column of the type it references */
+extern void kyber_references_init(void);
 
 /* sweep.c: expiry by time, the launcher and each database's sweeper */
 extern void kyber_sweep_init(void);
