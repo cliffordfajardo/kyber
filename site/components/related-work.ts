@@ -155,7 +155,7 @@ export const RW_ROWS: RwRow[] = [
       { s: 'yes', note: 'Deterministic, read-only SELECTs, up to 100,000 rows by default' },
       { s: 'yes', note: 'Sends the full result first, then the rows that changed' },
       { s: 'yes', note: 'Each query runs with its subscriber’s role, settings, and policies' },
-      { s: 'no', note: 'kybersql runs on a server, and the app passes updates on to browsers' },
+      { s: 'yes', note: 'React hook and plain JavaScript client, fed by the app’s own server' },
     ],
   },
 ];

@@ -278,6 +278,51 @@ Start your `for await` loop before the next `await` so you don't miss early chan
 
 Running live queries lazily opens a second pool of up to `max` connections (inheriting `idle_timeout`) so subscriptions do not wait behind app queries, plus one dedicated listener (`application_name: "kybersql live"`). That puts a single client's ceiling at `2 * max + 1` server connections — size for it under PgBouncer, serverless, or small Postgres limits.
 
+### Serving a browser
+
+Pass a Web `Request` or Node `ServerResponse` to `sse()`, or an accepted WebSocket to `websocket()`, alongside any live query:
+
+```ts
+import { sse, websocket } from "kybersql";
+
+// HTTP route (Next.js, Hono's c.req.raw, Express res, Fastify reply.raw)
+export async function GET(req: Request) {
+  return sse(req, sql<Todo[]>`select id, title from todos order by id`);
+}
+
+// WebSocket (Hono, ws, Bun, or Deno)
+wss.on("connection", (socket) => {
+  websocket(socket, sql<Todo[]>`select id, title from todos order by id`);
+});
+```
+
+Read either transport in React with `useLive()` from `kybersql/react` (optional peer: React 18+), or without React using `live()` from `kybersql/browser`:
+
+```tsx
+import { useLive } from "kybersql/react";
+import type { GET } from "./api/todos/route";
+
+const { data: todos, status, error } = useLive<typeof GET>("/api/todos");
+```
+
+Both functions take the same query arguments: an object of queries (`sse(req, { todos, lists })`) to multiplex on one connection, `sql` before a Drizzle, Kysely, or Standard Query, or `sql.as(user)` for row-level security.
+
+- **Options and sharing:** Both accept `throttle`, `expiresAt`, and `onError`, and share one live query and one JSON encoding across all viewers of the same query and identity. Bundlers keep only whichever function you import.
+- **Reconnects and values:** Sends the full result once and row edits thereafter, reconnects automatically, sends only SQLSTATE codes on Postgres errors, and encodes `Date`, `bigint`, and `bytea` as JSON strings.
+- **Limits:** HTTP/1.1 allows about six connections per origin (use HTTP/2, `websocket()`, or multiplexed queries). Your route owns auth and WebSocket `Origin` checks, and `sql.as(user)` tracks one live query per distinct identity.
+
+For tRPC or oRPC subscriptions that stream an async generator, pass the query and the subscription's `signal` to `generator()` (yields the full result on each change; use `sse()` or `websocket()` outside those frameworks for row-level diffs):
+
+```ts
+import { generator } from "kybersql";
+
+export const appRouter = t.router({
+  todos: t.procedure.subscription(({ signal }) => {
+    return generator(sql<Todo[]>`select id, title from todos order by id`, { signal });
+  }),
+});
+```
+
 ### Watch options
 
 Use `sql.watch` with a tagged template, SQL string, `sql\`…\`` query, or Standard Query (or call `.watch(options)` on any `sql\`…\`` query). It resolves once the initial result arrives:
@@ -450,16 +495,19 @@ Optional peer version: `effect` 4.2.1 or later. These setups fail with an explic
 
 ### Shared subscriptions
 
-Within one client, `.watch()` and `.changes()` automatically deduplicate identical queries, parameters, and identities onto one server subscription:
+Within one client, `sse()`, `websocket()`, `.watch()`, and `.changes()` automatically deduplicate identical queries, parameters, and identities onto one server subscription:
 
 ```ts
-// one per socket: one subscription for the room, however many sockets watch it
-const live = await sql.watch(roomMessages, { room }, { key: (m) => m.id, onAdded: (e) => socket.send(JSON.stringify(e.row)) });
-socket.on("close", () => live.close());           // the last close() unsubscribes
-await sql.watch(roomMessages, { room }, { share: false });   // a subscription of its own
+// one per socket: one subscription and one JSON encoding for the room, however many sockets watch it
+wss.on("connection", (socket) => {
+  websocket(socket, sql, roomMessages, { room });
+});
+
+// or pass share: false on .watch() for an isolated subscription of its own
+await sql.watch(roomMessages, { room }, { share: false });
 ```
 
-Each handle keeps its own `data`, row objects, events, iterators, counters, and `close()`. Joining an already-running subscription starts from a result reflecting every commit prior to `.watch()` (like `sync()`). Deduplication matches SQL text, parameters, `sql.as()` identity, and decoder (Standard Query object, raw SQL + params, or Drizzle/Kysely columns + plugins). Handles with different `key` functions still share one subscription, so `key` must depend only on the row.
+Each watch handle keeps its own `data`, row objects, events, iterators, counters, and `close()`. Joining an already-running subscription starts from a result reflecting every commit prior to `.watch()` (like `sync()`). Deduplication matches SQL text, parameters, `sql.as()` identity, and decoder (Standard Query object, raw SQL + params, or Drizzle/Kysely columns + plugins). Handles with different `key` functions still share one subscription, so `key` must depend only on the row.
 
 ### Paging
 

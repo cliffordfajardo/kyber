@@ -17,6 +17,8 @@ await sql.begin(async (tx) => {
 
 Helpers, `sql.begin()`, `reserve()`, `listen()`, error types, and the postgres.js 4.1.1 test suite all work as documented.
 
+To stream live queries to browsers, import [`sse()`](/docs/server-sent-events) or [`websocket()`](/docs/websockets) and read them in [React or plain JavaScript](/docs/browsers). For [tRPC and oRPC](/docs/recipes/trpc), import `generator()`. Bundlers include only what you import.
+
 ## Typed `.sql` imports
 
 Any Standard Query — such as a [Reylo](https://reylo.dev) `.sql` import — runs typed from your database schema via `sql.query()` and `sql.watch()`:

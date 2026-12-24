@@ -27,12 +27,16 @@ export const DOC_PAGES: readonly DocPageDef[] = [
   { slug: 'replicas', href: '/docs/replicas', title: 'Read replicas', breadcrumbs: ['Docs', 'Read replicas'] },
   { slug: 'scaling', href: '/docs/scaling', title: 'Scaling & fan-out', breadcrumbs: ['Docs', 'Scaling & fan-out'] },
   { slug: 'ephemeral-state', href: '/docs/ephemeral-state', title: 'Ephemeral state', breadcrumbs: ['Docs', 'Ephemeral state'] },
+  { slug: 'server-sent-events', href: '/docs/server-sent-events', title: 'Server-sent events', breadcrumbs: ['Docs', 'Server-sent events'] },
+  { slug: 'websockets', href: '/docs/websockets', title: 'WebSockets', breadcrumbs: ['Docs', 'WebSockets'] },
+  { slug: 'browsers', href: '/docs/browsers', title: 'Browsers', breadcrumbs: ['Docs', 'Browsers'] },
 
   // Recipes (auto-expanding section)
   { slug: 'recipes', href: '/docs/recipes', title: 'Recipes', breadcrumbs: ['Docs', 'Recipes'] },
   { slug: 'recipes-feeds-chat', href: '/docs/recipes/feeds-chat', title: 'Feeds & chat', breadcrumbs: ['Docs', 'Recipes'], parent: 'recipes' },
   { slug: 'recipes-dashboards', href: '/docs/recipes/dashboards', title: 'Dashboards & aggregates', breadcrumbs: ['Docs', 'Recipes'], parent: 'recipes' },
   { slug: 'recipes-presence', href: '/docs/recipes/presence', title: 'Presence & live cursors', breadcrumbs: ['Docs', 'Recipes'], parent: 'recipes' },
+  { slug: 'recipes-trpc', href: '/docs/recipes/trpc', title: 'tRPC & oRPC', breadcrumbs: ['Docs', 'Recipes'], parent: 'recipes' },
 
   // Clients (auto-expanding section: per-language driver guides)
   { slug: 'clients', href: '/docs/clients', title: 'Clients', breadcrumbs: ['Docs', 'Clients'] },

@@ -1,0 +1,142 @@
+---
+title: Browsers
+description: Read a live query in React or plain JavaScript, with its row type inferred, loading and error states, and automatic reconnects.
+---
+
+
+Call `useLive()` with any URL served by [`sse()`](/docs/server-sent-events) or [`websocket()`](/docs/websockets):
+
+```tsx twoslash title="app/todos.tsx"
+// @filename: app/api/todos/route.ts
+import { postgres, sse } from "kybersql";
+const sql = postgres(process.env.DATABASE_URL!);
+type Todo = { id: number; title: string };
+export async function GET(req: Request) {
+  return sse(req, sql<Todo[]>`select id, title from todos order by id`);
+}
+// @filename: app/todos.tsx
+// ---cut---
+// @hover: todos
+import { useLive } from "kybersql/react";
+import type { GET } from "./api/todos/route";
+
+export function Todos() {
+  const { data: todos } = useLive<typeof GET>("/api/todos");
+  return <ul>{todos?.map((t) => <li key={t.id}>{t.title}</li>)}</ul>;
+}
+```
+
+The hook needs React 18 or later and adds 2 kB gzipped. Without React, use [plain JavaScript](#plain-javascript).
+
+Components reading the same URL share one connection. Unchanged rows keep the same object reference, so memoized rows do not render again.
+
+## Inferred row types
+
+Pass `typeof` your route handler to infer the rows as the browser receives them, or write the type out when the server is not TypeScript:
+
+```ts twoslash
+// @filename: app/api/events/route.ts
+import { postgres, sse } from "kybersql";
+const sql = postgres(process.env.DATABASE_URL!);
+type Event = { id: number; at: Date };
+export async function GET(req: Request) {
+  return sse(req, sql<Event[]>`select id, at from events order by id`);
+}
+// @filename: app/events.ts
+import { useLive } from "kybersql/react";
+type Todo = { id: number; title: string };
+import type { GET } from "./api/events/route";
+// ---cut---
+// @hover: events, todos
+// inferred from the route: `at` is a Date in Postgres, and a string in JSON
+const { data: events } = useLive<typeof GET>("/api/events");
+
+// or written out
+const { data: todos } = useLive<Todo[]>("https://api.example.com/todos");
+```
+
+Type inference works for any exported `sse()` or `websocket()` handler in any framework. Hono's RPC client (`hc`) does not infer live routes.
+
+## Loading, errors, and reconnects
+
+Read `status` and `error` alongside `data` to handle loading, reconnects, and failed routes:
+
+```tsx twoslash
+import { useLive } from "kybersql/react";
+type Todo = { id: number; title: string };
+declare function List(props: { todos: Todo[]; stale: boolean }): React.ReactNode;
+// ---cut---
+export function Todos() {
+  const { data: todos, status, error } = useLive<Todo[]>("/api/todos");
+
+  if (status === "error") return <p>Could not load ({error.status})</p>;
+  if (!todos) return <p>Loading…</p>;
+  return <List todos={todos} stale={status === "connecting"} />;
+}
+```
+
+The `status` field reports the connection state:
+
+| `status` | What it means |
+| --- | --- |
+| `"connecting"` | Waiting for the first result, or reconnecting. `data` keeps the last result, and `error` says what went wrong. |
+| `"live"` | Following every commit. |
+| `"error"` | The route answered with a `4xx`, or closed a WebSocket with code 1008, which counts as a 403. The hook has stopped trying. |
+
+The hook reconnects on its own, waiting up to 10 seconds between tries and retrying right away when the browser comes back online. Status codes 408, 425, and 429 retry too.
+
+When Postgres ends the query, `error.code` holds the SQLSTATE, such as `28000` after `expiresAt` passes.
+
+## Conditional queries
+
+Pass a falsy URL to stay disconnected until you are ready:
+
+```ts twoslash
+import { useLive } from "kybersql/react";
+type Todo = { id: number; title: string };
+declare const listId: number | undefined;
+// ---cut---
+const { data: todos } = useLive<Todo[]>(listId && `/api/lists/${listId}`);
+```
+
+## Auth headers and cookies
+
+Same-origin cookies are sent automatically. Pass `headers` for a token, using a function when you want each reconnect to pick up a renewed token:
+
+```ts twoslash
+import { useLive } from "kybersql/react";
+type Todo = { id: number; title: string };
+declare function getAccessToken(): Promise<string>;
+// ---cut---
+const { data: todos } = useLive<Todo[]>("/api/todos", {
+  headers: async () => {
+    const token = await getAccessToken();
+    return { authorization: `Bearer ${token}` };
+  },
+});
+
+const { data: shared } = useLive<Todo[]>("https://api.example.com/todos", {
+  credentials: "include", // cookies for another origin
+});
+```
+
+Browsers cannot send headers on a WebSocket, so passing `headers` with a `wss://` URL ends with an error. For the server's side, see [Signed-in users](/docs/server-sent-events#signed-in-users).
+
+## Plain JavaScript
+
+Outside React, call `live()` with a callback that gets the whole result when it arrives and again after every change:
+
+```ts twoslash
+type Todo = { id: number; title: string };
+declare function render(todos: Todo[]): void;
+// ---cut---
+import { live } from "kybersql/browser";
+
+const stop = live<Todo[]>("/api/todos", render, {
+  onStatus({ status, error }) {
+    console.log(status, error);
+  },
+});
+
+stop();
+```

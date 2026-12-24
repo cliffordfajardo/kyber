@@ -1,6 +1,10 @@
 // What the type check shows of the client's calls: nothing here runs. The typecheck holds each line,
 // and each expected error to the line below it.
-import type { LiveQuery, Sql, StandardQueryV1, StandardWatchV1, WatchOptions } from "../src/index.ts";
+import type { IncomingMessage, ServerResponse } from "node:http";
+import type { WebSocket as Socket } from "ws";
+import type { AdaptedQuery } from "../src/adapted.ts";
+import { generator, type LiveQuery, type Sql, sse, type StandardQueryV1, type StandardWatchV1, type WatchOptions, websocket } from "../src/index.ts";
+import { useLive } from "../src/react.ts";
 import type { Postgres, PostgresRow as Row, Queryable, Transaction } from "./reference/index.ts";
 
 declare const sql: Postgres;
@@ -311,4 +315,63 @@ export function standardWatch() {
   // A list in any order, and one whose list-ness is not known, require nothing more.
   same<Watched<Sql, Todo[], true, false, "requires">, unknown>(true);
   same<Watched<Sql, Todo[], boolean, false, "requires">, unknown>(true);
+}
+
+/** What a page reads is what its route serves, as JSON carries it. */
+export function served(req: Request, node: ServerResponse, incoming: IncomingMessage, socket: Socket) {
+  type Stored = { id: number; at: Date; big: bigint | null; doc: { tags: string[] } };
+  type Read = { id: number; at: string; big: string | null; doc: { tags: string[] } }[] | undefined;
+  const GET = (r: Request) => sse(r, pg<Stored[]>`select 1`);
+  same<ReturnType<typeof useLive<typeof GET>>["data"], Read>(true);
+  same<ReturnType<typeof useLive<Todo[]>>["data"], Todo[] | undefined>(true);
+  void ((id: number | undefined) => useLive<Todo[]>(id && `/api/lists/${id}`));
+  // Nothing is returned where it writes to what it was given, and its handler's type is read as well.
+  const written = (_: IncomingMessage, res: ServerResponse) => sse(res, pg<Stored[]>`select 1`);
+  same<ReturnType<typeof useLive<typeof written>>["data"], Read>(true);
+  const sent = (s: Socket) => websocket(s, pg<Stored[]>`select 1`);
+  same<ReturnType<typeof useLive<typeof sent>>["data"], Read>(true);
+  const listener: (req: IncomingMessage, res: ServerResponse) => void | Promise<void> = written;
+  const nothing: Promise<void> = sent(socket);
+  void [listener, nothing];
+  void sse(node, pg`select 1`, { throttle: 100 });
+  void websocket(socket, pg`select 1`);
+  void websocket(socket, pg, ordered, { owner: "ada" }, { throttle: 100 });
+  // @ts-expect-error a socket is no request
+  void sse(socket, pg`select 1`);
+  // @ts-expect-error nor a request a socket
+  void websocket(req, pg`select 1`);
+  // @ts-expect-error the request is not what Node writes to
+  void sse(incoming, pg`select 1`);
+
+  const several = () => sse(req, { todos: pg<Todo[]>`select 1`, count: pg<{ n: number }[]>`select 1` });
+  same<ReturnType<typeof useLive<typeof several>>["data"], { todos: Todo[]; count: { n: number }[] } | undefined>(true);
+
+  // A query that names no client takes the one that runs it, and a Standard Query its input.
+  const list = () => sse(req, pg, ordered, { owner: "ada" });
+  same<ReturnType<typeof useLive<typeof list>>["data"], Todo[] | undefined>(true);
+  const orm = () => sse(req, pg.as({ role: "reader" }), {} as AdaptedQuery<Todo[]>, { expiresAt: 1 });
+  same<ReturnType<typeof useLive<typeof orm>>["data"], Todo[] | undefined>(true);
+  void sse(req, pg, noInput);
+  // @ts-expect-error its input is required
+  void sse(req, pg, ordered);
+  // @ts-expect-error it names no client
+  void sse(req, ordered, { owner: "ada" });
+}
+
+/** What a generator yields is what its query returns, as the server holds it. */
+export function generated(signal: AbortSignal) {
+  type Yields<G> = G extends AsyncGenerator<infer T, void, undefined> ? T : never;
+  const own = generator(pg<Todo[]>`select 1`, { signal, throttle: 100, expiresAt: 1 });
+  same<Yields<typeof own>, Todo[]>(true);
+  const several = generator({ todos: pg<Todo[]>`select 1`, count: pg<{ n: number }[]>`select 1` });
+  same<Yields<typeof several>, { todos: Todo[]; count: { n: number }[] }>(true);
+  const list = generator(pg, ordered, { owner: "ada" }, { signal });
+  same<Yields<typeof list>, Todo[]>(true);
+  const orm = generator(pg.as({ role: "reader" }), {} as AdaptedQuery<Todo[]>);
+  same<Yields<typeof orm>, Todo[]>(true);
+  void generator(pg, noInput);
+  // @ts-expect-error its input is required
+  void generator(pg, ordered);
+  // @ts-expect-error it names no client
+  void generator(ordered, { owner: "ada" });
 }
