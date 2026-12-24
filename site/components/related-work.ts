@@ -128,6 +128,16 @@ export const RW_ROWS: RwRow[] = [
     ],
   },
   {
+    name: 'Syncular',
+    cells: [
+      { s: 'no', note: 'Separate server library that keeps rows and a commit log in Postgres, SQLite, or D1' },
+      { s: 'partial', note: 'Syncs tables by scope values; registered server queries can use joins and aggregates' },
+      { s: 'partial', note: 'Sends row changes for synced scopes; watched server queries get the full result again' },
+      { s: 'no', note: 'The app’s scope resolver and query authorizers control access, not Postgres policies' },
+      { s: 'yes', note: 'Browser SQLite with offline reads and queued writes' },
+    ],
+  },
+  {
     name: 'Hasura Live Queries',
     cells: [
       { s: 'no', note: 'Separate GraphQL server' },
