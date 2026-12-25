@@ -51,7 +51,7 @@ export class World {
   readonly url: string;
   readonly net: Net;
   tables: any = ["lists", "todos", "counters"];
-  options: SyncTablesOptions = {};
+  options: Partial<SyncTablesOptions> = {};
   readonly #admin: Postgres;
   readonly #name: string;
   readonly #server: Server;
@@ -85,7 +85,7 @@ export class World {
         res.end = () => (req.socket.destroy(), res);
       }
       if (!user) return void res.writeHead(401).end();
-      void syncTables(res, world.as(user), world.tables, { user, onError() {}, ...world.options });
+      void syncTables(res, { client: world.as(user), tables: world.tables, onError() {}, ...world.options });
     });
     await new Promise<void>((up) => server.listen(0, "127.0.0.1", up));
     return (world = new World(admin, name, sql, server, net, sockets));

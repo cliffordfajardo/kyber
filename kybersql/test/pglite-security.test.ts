@@ -100,14 +100,38 @@ live("what one user wrote offline never goes out as the next", async (w) => {
 live("what it cannot serve, it refuses with the reason", async (w) => {
   const request = () => new Request("http://x/sync", { headers: { "kybersql-device": crypto.randomUUID(), "kybersql-user": "ada" } });
   const as = w.as("ada");
-  await assert.rejects(syncTables(request(), w.sql, ["lists"], { user: "ada" }), /no row-level security applies to lists/);
-  await assert.rejects(syncTables(request(), as, ["secrets"], { user: "ada" }), /no row-level security applies to secrets/);
-  await assert.rejects(syncTables(request(), as, ["nowhere"], { user: "ada" }), { code: "42P01" });
-  await assert.rejects(syncTables(request(), as, ["lists"]), /name the user/);
-  await assert.rejects(syncTables(request(), as, [], { user: "ada" }), TypeError);
-  await assert.rejects(syncTables(request(), as, { lists: as`select id, upper(title) as loud from lists` }, { user: "ada" }), { code: "42703" });
-  await assert.rejects(syncTables(request(), as, { lists: as`select title from lists` }, { user: "ada" }), /primary key id/);
-  assert.equal((await syncTables(new Request("http://x/sync"), as, ["lists"], { user: "ada" })).status, 400);
+  const nobody = new Request("http://x/sync", { headers: { "kybersql-device": crypto.randomUUID() } });
+  await assert.rejects(syncTables(nobody, { client: w.sql, tables: ["lists"] }), /no row-level security applies to lists/);
+  await assert.rejects(syncTables(request(), { client: w.sql, tables: ["lists"] }), /client: sql\.as/);
+  await assert.rejects(syncTables(request(), as as never), /client: sql\.as/);
+  await assert.rejects(syncTables(request(), { client: as, tables: ["secrets"] }), /no row-level security applies to secrets/);
+  await assert.rejects(syncTables(request(), { client: as, tables: ["nowhere"] }), { code: "42P01" });
+  await assert.rejects(syncTables(request(), { client: as, tables: [] }), TypeError);
+  await assert.rejects(syncTables(request(), { client: as, tables: { lists: as`select id, upper(title) as loud from lists` } }), { code: "42703" });
+  await assert.rejects(syncTables(request(), { client: as, tables: { lists: as`select title from lists` } }), /primary key id/);
+  assert.equal((await syncTables(new Request("http://x/sync"), { client: as, tables: ["lists"] })).status, 400);
+});
+
+live("a device is served where sql.as() is of the user it names, and turned away where it is not", async (w) => {
+  const role = "kyber_test_pglite_user";
+  const claims = (sub: unknown) => ({ role, settings: { "request.jwt.claims": JSON.stringify({ sub, team: "red" }) } });
+  const asks = async (user: string, identity: object) => {
+    const headers = { "kybersql-device": crypto.randomUUID(), ...(user && { "kybersql-user": encodeURIComponent(user) }) };
+    const abort = new AbortController();
+    const { status } = await syncTables(new Request("http://x/sync", { headers, signal: abort.signal }), { client: w.sql.as(identity), tables: ["lists"] });
+    abort.abort();
+    return status;
+  };
+  const team = (id: string) => ({ role, settings: { "app.team_id": "red", "app.user_id": id } });
+  assert.equal(await asks("ada", team("ada")), 200);
+  assert.equal(await asks("ada", team("bob")), 403);
+  assert.equal(await asks("", team("ada")), 403);
+  assert.equal(await asks("ada", claims("ada")), 200);
+  assert.equal(await asks("7", claims(7)), 200);
+  assert.equal(await asks("ada", claims("bob")), 403);
+  assert.equal(await asks("red", claims("ada")), 403);
+  assert.equal(await asks(role, { role }), 200);
+  assert.equal(await asks("ada", { role, settings: { "app.note": "{ada" } }), 403);
 });
 
 live("a fetch handler serves it too: a stream for a GET, the answers for a POST", async (w) => {
@@ -115,7 +139,7 @@ live("a fetch handler serves it too: a stream for a GET, the answers for a POST"
   const headers = { "kybersql-device": id, "kybersql-user": encodeURIComponent("ada é") };
   const as = w.as("ada é");
   const abort = new AbortController();
-  const response = await syncTables(new Request("http://x/sync", { headers, signal: abort.signal }), as, ["lists"], { user: "ada é" });
+  const response = await syncTables(new Request("http://x/sync", { headers, signal: abort.signal }), { client: as, tables: ["lists"] });
   const reader = response.body!.pipeThrough(new TextDecoderStream()).getReader();
   let text = "";
   const read = async (what: string) => {
@@ -124,7 +148,7 @@ live("a fetch handler serves it too: a stream for a GET, the answers for a POST"
   await read('event: ack\ndata: {"seq":0}');
   const row = crypto.randomUUID();
   const body = JSON.stringify({ writes: [{ seq: 1, changes: [{ table: "public.lists", kind: "insert", key: [row], new: { id: row, title: "x" } }] }] });
-  const posted = await syncTables(new Request("http://x/sync", { method: "POST", headers, body }), as, ["lists"], { user: "ada é" });
+  const posted = await syncTables(new Request("http://x/sync", { method: "POST", headers, body }), { client: as, tables: ["lists"] });
   assert.deepEqual(await posted.json(), { seq: 1, answers: [] });
   await read('event: ack\ndata: {"seq":1}');
   assert.ok(text.indexOf(`"${row}"`) > 0 && text.indexOf(`"${row}"`) < text.indexOf('{"seq":1}'), "the change comes before the word that it is all here");
@@ -139,7 +163,7 @@ live("a role that cannot make kybersql.devices is told what to run", async (w) =
   try {
     const as = plain.as({ role: "kyber_test_pglite_user", settings: { "app.user_id": "ada" } });
     const request = new Request("http://x/sync", { headers: { "kybersql-device": crypto.randomUUID(), "kybersql-user": "ada" } });
-    await assert.rejects(syncTables(request, as, ["lists"], { user: "ada" }), /Run this as a role that can[\s\S]*create table if not exists kybersql\.devices/);
+    await assert.rejects(syncTables(request, { client: as, tables: ["lists"] }), /Run this as a role that can[\s\S]*create table if not exists kybersql\.devices/);
   } finally {
     await plain.end();
     await v.end();

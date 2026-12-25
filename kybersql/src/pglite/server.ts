@@ -1,6 +1,6 @@
 // `kybersql/pglite/server`: the server's half of a Postgres in the browser (`kybersql/pglite`), one function on one route.
 //
-//   const handler = (req: Request) => syncTables(req, sql.as(user), ["lists", "todos"], { user: id });
+//   const handler = (req: Request) => syncTables(req, { client: sql.as(user), tables: ["lists", "todos"] });
 //   export { handler as GET, handler as POST };
 //
 // A GET streams the tables' rows as the user may read them, then every commit's changes. A POST runs
@@ -16,6 +16,7 @@ import { type AdaptedQuery, intern } from "../adapted.ts";
 import type { ServeClient } from "../asked.ts";
 import { madeFrom, type Sql, type TransactionSql } from "../compat.ts";
 import { type Deadline, type LiveBatch, type LiveQuery, type RowEvent, tap } from "../live.ts";
+import type { Identity } from "../identity.ts";
 import type { NodeResponse } from "../serve.ts";
 import { quote, type Served, served, type ServedTable, type Synced } from "./shape.ts";
 import { type Answer, type Answers, type Change, DEVICE, type Down, type Refusal, SHAPE, type Text, type Up, USER, type Write } from "./wire.ts";
@@ -24,10 +25,13 @@ export type { Synced } from "./shape.ts";
 
 export interface SyncTablesOptions {
   /**
-   * Whose rows these are: the id the browser names in `postgres(url, { pglite: { user } })`. A device that holds
-   * another user's is turned away, so what one user wrote offline never goes out as the next one.
+   * `sql.as(user)`, as whom every read and write runs. One of its settings, or its role, or the `sub` of a
+   * setting that holds a JWT's claims, is the user the browser names in `postgres(url, { pglite: { user } })`:
+   * a device that holds another's rows is turned away, so what one user wrote offline never goes out as the next.
    */
-  user?: string;
+  client: ServeClient;
+  /** The tables a device holds, by name, or by name with a query of the client's for the rows of each to send. */
+  tables: Synced;
   /**
    * What becomes of a write to a column that changed since the device read it. `overwrite`, the
    * default: the last to reach the server wins, and the device's `onConflict` hears what it replaced.
@@ -77,15 +81,14 @@ interface Device {
 /**
  * Answers a device's request: a GET with the tables' rows and every change to them, a POST with what
  * became of its writes. Takes a fetch `Request`, answered by the `Response` this returns, or Node's
- * `ServerResponse`. `client` is `sql.as(user)`, as whom every read and write runs.
+ * `ServerResponse`.
  */
-export function syncTables(to: Request, client: ServeClient, tables: Synced, options?: SyncTablesOptions): Promise<Response>;
-export function syncTables(to: NodeResponse, client: ServeClient, tables: Synced, options?: SyncTablesOptions): Promise<void>;
-export async function syncTables(to: Request | NodeResponse, client: ServeClient, tables: Synced, options: SyncTablesOptions = {}): Promise<Response | void> {
+export function syncTables(to: Request, options: SyncTablesOptions): Promise<Response>;
+export function syncTables(to: NodeResponse, options: SyncTablesOptions): Promise<void>;
+export async function syncTables(to: Request | NodeResponse, options: SyncTablesOptions): Promise<Response | void> {
+  const { client, tables } = options;
   const made = madeFrom.get(client);
-  if (!made) throw new TypeError("syncTables() takes the sql of a user after the request: syncTables(req, sql.as({ role, settings }), tables)");
-  if (made.identity && options.user === undefined)
-    throw new TypeError("syncTables() needs to know whose rows these are: name the user in its options, { user: id }, and the same in the browser's postgres(url, { user: id })");
+  if (!made) throw new TypeError("syncTables() takes the client of a user: syncTables(req, { client: sql.as({ role, settings }), tables })");
   const { conflict = "overwrite" } = options;
   if (conflict !== "overwrite" && conflict !== "refuse") throw new TypeError('conflict is "overwrite" or "refuse"');
   const root = made.root();
@@ -100,7 +103,7 @@ export async function syncTables(to: Request | NodeResponse, client: ServeClient
         header: (name) => (typeof req.headers[name] === "string" ? req.headers[name] : undefined),
         body: () => (req.body === undefined ? read(req) : Promise.resolve(req.body)),
       };
-      const answer = await handle(asked, root, user, made.client, tables, options, () => outlet);
+      const answer = await handle(asked, root, user, made, options, () => outlet);
       if (answer) to.writeHead(answer.status, JSON_TYPE), to.write(new TextEncoder().encode(answer.body)), to.end();
     } catch (e) {
       // Nobody is there to throw to.
@@ -112,7 +115,7 @@ export async function syncTables(to: Request | NodeResponse, client: ServeClient
   }
   let body: ReadableStream<Uint8Array> | undefined;
   const asked: Asked = { method: to.method, header: (name) => to.headers.get(name) ?? undefined, body: () => read(to.body ?? []) };
-  const answer = await handle(asked, root, user, made.client, tables, options, () => {
+  const answer = await handle(asked, root, user, made, options, () => {
     const [outlet, stream] = fetchOutlet(to.signal);
     body = stream;
     return outlet;
@@ -120,13 +123,39 @@ export async function syncTables(to: Request | NodeResponse, client: ServeClient
   return answer ? new Response(answer.body, { status: answer.status, headers: JSON_TYPE }) : new Response(body, { headers: SSE });
 }
 
+type Made = NonNullable<ReturnType<typeof madeFrom.get>>;
+
+/** Turns away a device that holds the rows of anyone but the user the request is of. */
+function belongs(owner: string, identity: Identity | undefined): void {
+  if (!identity) {
+    if (owner) throw new TypeError(`This device holds the rows of ${JSON.stringify(owner)}, and syncTables() was given a client of nobody's: { client: sql.as({ role, settings }) }`);
+    return;
+  }
+  if (!owner) throw new Refused(403, "This device names no user: postgres(url, { pglite: { user } })");
+  const { role, settings = {} } = identity;
+  if (![role, ...Object.values(settings).flatMap((value) => [value, subject(value)])].includes(owner))
+    throw new Refused(403, `This device holds another user's rows: neither the role nor a setting of sql.as() is ${JSON.stringify(owner)}, the user postgres(url, { pglite: { user } }) named`);
+}
+
+/** Whom a JWT's claims are of. */
+function subject(value: string): string | undefined {
+  if (!value.startsWith("{")) return undefined;
+  try {
+    const { sub } = JSON.parse(value) as { sub?: unknown };
+    return sub === undefined ? undefined : String(sub);
+  } catch {
+    return undefined;
+  }
+}
+
 /** The answer to a POST, or to a request turned away; nothing for a stream, which has begun. */
-async function handle(asked: Asked, root: Sql, user: Sql, key: object, tables: Synced, options: SyncTablesOptions, open: () => Outlet): Promise<{ status: number; body: string } | undefined> {
+async function handle(asked: Asked, root: Sql, user: Sql, { client: key, identity }: Made, options: SyncTablesOptions, open: () => Outlet): Promise<{ status: number; body: string } | undefined> {
+  const { tables } = options;
   try {
     if (asked.method !== "GET" && asked.method !== "POST") throw new Refused(405, "A device reads with GET and writes with POST");
     const device = { id: asked.header(DEVICE) ?? "", owner: decodeURIComponent(asked.header(USER) ?? "") };
     if (!/^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/.test(device.id)) throw new Refused(400, "This route answers postgres(url) from kybersql/pglite");
-    if (device.owner !== (options.user ?? "")) throw new Refused(403, "This device holds another user's rows");
+    belongs(device.owner, identity);
     if (asked.method === "POST") {
       const up = (await asked.body()) as Up;
       if (!Array.isArray(up?.writes)) throw new Refused(400, "A POST carries a device's writes");

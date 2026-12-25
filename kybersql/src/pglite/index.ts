@@ -24,7 +24,7 @@ export type { Row, RowList } from "postgres";
 /** What the Postgres on the device needs, and one of a server's does not: every option here is new, whatever postgres.js calls by the same name. */
 export interface PgliteOptions {
   /**
-   * Whose rows these are: the same id the server gives `syncTables()`. Each user of a browser has a database of
+   * Whose rows these are: the id that `sql.as()` is given on the server, in a setting or as a JWT's `sub`. Each user of a browser has a database of
    * their own there, and one user's unsent writes wait for that user.
    */
   user?: string;
