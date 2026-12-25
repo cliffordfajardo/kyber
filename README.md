@@ -275,6 +275,7 @@ Kyber is in preview for Postgres 14–19 (some hosted providers may not allow ar
   - [Live top-10 leaderboard](examples/leaderboard/README.md)
   - [Multi-user chat with Row-Level Security](examples/rls-chat/README.md)
   - [Socket-bound presence](examples/presence/README.md)
+  - [Offline tasks, with Postgres in the browser](examples/offline/README.md)
   - [Drizzle ORM live queries](examples/drizzle/README.md)
   - [A shared drawing canvas](examples/draw/README.md)
   - [Typed SQL files with Reylo](examples/reylo/README.md)

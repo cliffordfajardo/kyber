@@ -15,6 +15,12 @@ importers:
       '@effect/sql-pg':
         specifier: 4.2.1
         version: 4.2.1(effect@4.2.1)
+      '@electric-sql/pglite':
+        specifier: 0.6.4
+        version: 0.6.4(ws@8.23.4)
+      '@electric-sql/pglite-pgvector':
+        specifier: 0.2.0
+        version: 0.2.0(@electric-sql/pglite@0.6.4(ws@8.23.4))
       '@types/node':
         specifier: ^26.6.1
         version: 26.6.5
@@ -29,7 +35,7 @@ importers:
         version: 8.18.2
       drizzle-orm:
         specifier: 0.45.4
-        version: 0.45.4(kysely@0.29.9)(postgres@4.1.1)
+        version: 0.45.4(@electric-sql/pglite@0.6.4(ws@8.23.4))(kysely@0.29.9)(postgres@4.1.1)
       effect:
         specifier: 4.2.1
         version: 4.2.1
@@ -61,6 +67,19 @@ packages:
     resolution: {integrity: sha512-C4WzGmF60i0oss4KAxw4XRgquLIx/dciz3DVFAxNluho0to5DXzfHLYXbvO00YNz/pngc3K89bTO8kmAFweV2w==}
     peerDependencies:
       effect: ^4.2.1
+
+  '@electric-sql/pglite-pgvector@0.2.0':
+    resolution: {integrity: sha512-hxe3TALnZek72lDKIeCstM1PJ+/8Jv/rhRYwhO+P4hBJELJzBGqkbOipgZNxfGhEqu46uRHLl2dmVydl1xhLlQ==}
+    peerDependencies:
+      '@electric-sql/pglite': 0.6.4
+
+  '@electric-sql/pglite@0.6.4':
+    resolution: {integrity: sha512-iRuBmkwJ0/vjJ9YQDJC1kk5s1eZI+hiNE9bvLXF7FaO0nvLyYc31l4sek+oDmBkBYz8rJp/XK6gg3SnTdNs0vQ==}
+    peerDependencies:
+      ws: '*'
+    peerDependenciesMeta:
+      ws:
+        optional: true
 
   '@types/node@26.6.5':
     resolution: {integrity: sha512-uMzsv9stDdofIZBx4UGh4Z9ZgXnGC9seRDscilBcTHAeOFk67MZg/k9bWVfO+bk4qZmG+l52hRnLwUiH2LnJTg==}
@@ -294,6 +313,14 @@ snapshots:
     dependencies:
       effect: 4.2.1
 
+  '@electric-sql/pglite-pgvector@0.2.0(@electric-sql/pglite@0.6.4(ws@8.23.4))':
+    dependencies:
+      '@electric-sql/pglite': 0.6.4(ws@8.23.4)
+
+  '@electric-sql/pglite@0.6.4(ws@8.23.4)':
+    optionalDependencies:
+      ws: 8.23.4
+
   '@types/node@26.6.5':
     dependencies:
       undici-types: 8.9.0
@@ -339,8 +366,9 @@ snapshots:
 
   csstype@3.2.4: {}
 
-  drizzle-orm@0.45.4(kysely@0.29.9)(postgres@4.1.1):
+  drizzle-orm@0.45.4(@electric-sql/pglite@0.6.4(ws@8.23.4))(kysely@0.29.9)(postgres@4.1.1):
     optionalDependencies:
+      '@electric-sql/pglite': 0.6.4(ws@8.23.4)
       kysely: 0.29.9
       postgres: 4.1.1
       react: 19.3.1

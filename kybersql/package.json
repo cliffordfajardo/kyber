@@ -47,6 +47,10 @@
       "types": "./dist/react.d.ts",
       "default": "./dist/react.js"
     },
+    "./pglite": {
+      "types": "./dist/pglite.d.ts",
+      "default": "./dist/pglite.js"
+    },
     "./package.json": "./package.json"
   },
   "types": "./dist/index.d.ts",
@@ -68,6 +72,7 @@
     "postgres": "4.1.1"
   },
   "peerDependencies": {
+    "@electric-sql/pglite": ">=0.6.4 <0.7",
     "@types/node": ">=18.18.0",
     "drizzle-orm": ">=0.45.2 <0.46 || >=1.0.0-rc.0 <1.0.0",
     "effect": ">=4.2.1 <5",
@@ -75,6 +80,9 @@
     "react": ">=18"
   },
   "peerDependenciesMeta": {
+    "@electric-sql/pglite": {
+      "optional": true
+    },
     "@types/node": {
       "optional": true
     },
@@ -93,6 +101,8 @@
   },
   "devDependencies": {
     "@effect/sql-pg": "4.2.1",
+    "@electric-sql/pglite": "0.6.4",
+    "@electric-sql/pglite-pgvector": "0.2.0",
     "@types/node": "^26.6.1",
     "@types/react": "^19",
     "@types/react-dom": "^19",

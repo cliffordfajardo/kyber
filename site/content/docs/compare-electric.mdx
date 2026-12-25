@@ -45,7 +45,7 @@ Where state lives and where queries execute separates the two designs:
       Synced rows live in a client store such as TanStack DB, with optimistic mutations. Offline reads need a store that persists.
     </CompareCell>
     <CompareCell lead="Your app owns browser state">
-      Kyber is a server-side database driver; browser caching and optimistic updates stay in your client layer.
+      [`kybersql/pglite`](https://github.com/reylosql/kyber/tree/main/kybersql#offline) keeps a user's tables in a Postgres in the browser, with offline reads and writes, for up to 100,000 rows by default. Other live queries leave caching and optimistic updates to your client layer.
     </CompareCell>
   </CompareRow>
   <CompareRow label="How is access controlled?">
@@ -86,12 +86,12 @@ When a commit updates `tasks`, Kyber matches the change against executor read se
 
 ## CDN fan-out, offline reads, and optimistic writes
 
-Electric's HTTP shape logs enable patterns outside a database driver's scope:
+Electric's HTTP shape logs enable patterns such as:
 
 - **CDN-collapsed fan-out:** Cloudflare, Fastly, or CloudFront collapse identical long-poll requests at the edge when thousands of browsers watch the same shape.
 - **Local-first UX:** Synced rows live in a client store, so view switches are instant and optimistic mutations render immediately. Reads survive offline periods when that store persists.
 
-Kyber runs inside your backend like any Postgres driver. Your server opens live queries over normal Postgres connections and streams diffs to browsers with [`sse()`, `websocket()`, and `useLive()`](/docs/server-sent-events) — or over your own RPC layer (see [Scaling & fan-out](/docs/scaling)) — while offline caching and writes stay in your app.
+Kyber runs inside your backend like any Postgres driver. Your server opens live queries over normal Postgres connections and streams diffs to browsers with [`sse()`, `websocket()`, and `useLive()`](/docs/server-sent-events) — or over your own RPC layer (see [Scaling & fan-out](/docs/scaling)) — and with [`kybersql/pglite`](https://github.com/reylosql/kyber/tree/main/kybersql#offline), syncs tables to a Postgres in the browser that works offline.
 
 ## Access control and hosting
 
