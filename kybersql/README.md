@@ -328,7 +328,7 @@ export const appRouter = t.router({
 `kybersql/pglite` is the same `sql` on a Postgres in the browser ([PGlite](https://pglite.dev), an optional peer). It reads and writes with no network, and syncs with yours through a route that `sync()` answers:
 
 ```ts
-import { sync } from "kybersql";
+import { sync } from "kybersql/pglite/server";
 
 async function handler(req: Request) {                                // GET streams rows, POST takes writes
   const { userId } = await session(req);

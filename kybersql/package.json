@@ -51,6 +51,10 @@
       "types": "./dist/pglite.d.ts",
       "default": "./dist/pglite.js"
     },
+    "./pglite/server": {
+      "types": "./dist/sync.d.ts",
+      "default": "./dist/sync.js"
+    },
     "./package.json": "./package.json"
   },
   "types": "./dist/index.d.ts",

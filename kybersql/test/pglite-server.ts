@@ -6,9 +6,10 @@ import type { AddressInfo, Socket } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, before, test } from "node:test";
-import { postgres, type Sql, sync, type SyncServeOptions } from "../src/index.ts";
+import { postgres, type Sql } from "../src/index.ts";
 import type { Options, Sql as DeviceSql } from "../src/pglite.ts";
 import { postgres as device } from "../src/pglite.ts";
+import { sync, type SyncServeOptions } from "../src/sync.ts";
 import { dropWithWorker, liveSkip, sleep } from "./helpers.ts";
 import { Postgres } from "./reference/index.ts";
 

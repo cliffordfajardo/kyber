@@ -1,7 +1,8 @@
 import { readFile } from "node:fs/promises";
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
 import { extname } from "node:path";
-import { postgres, sync } from "kybersql";
+import { postgres } from "kybersql";
+import { sync } from "kybersql/pglite/server";
 
 const url = process.env.DATABASE_URL;
 if (!url) throw new Error("Set DATABASE_URL to a Postgres database with kyber and pgvector installed");

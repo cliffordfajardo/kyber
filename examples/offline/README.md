@@ -1,6 +1,6 @@
 # Offline tasks
 
-Tasks for two people, each with a Postgres of their own in the browser that works offline and syncs with yours, with `sync()` from `kybersql` and `postgres()` from `kybersql/pglite`.
+Tasks for two people, each with a Postgres of their own in the browser that works offline and syncs with yours, with `sync()` from `kybersql/pglite/server` and `postgres()` from `kybersql/pglite`.
 
 ## What it shows
 

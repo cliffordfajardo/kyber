@@ -1,5 +1,5 @@
 // `kybersql/pglite`: the same `sql`, on a Postgres in the browser that works offline and keeps itself in step
-// with yours, through a route of your server that `sync()` answers.
+// with yours, through a route of your server that `sync()` from `kybersql/pglite/server` answers.
 //
 //   const sql = postgres("/api/sync", { user: session.userId });
 //   await sql`insert into todos ${sql({ title })}`;

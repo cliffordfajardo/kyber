@@ -42,8 +42,13 @@ test("a device's Postgres brings nothing of the driver's or of Node's, and PGlit
   }
 });
 
+test("an app that does not use kybersql/pglite loads none of it", () => {
+  for (const module of reaches("index.ts")) assert.ok(!/^(sync|pglite)/.test(module), `index.ts reaches ${module}`);
+});
+
 test("what an app may import of each is what its docs name", async () => {
   assert.deepEqual(Object.keys(await import("../src/browser.ts")).sort(), ["ServedError", "live"]);
   assert.deepEqual(Object.keys(await import("../src/react.ts")).sort(), ["ServedError", "useLive"]);
   assert.deepEqual(Object.keys(await import("../src/pglite.ts")).sort(), ["ConnectionError", "PostgresError", "default", "postgres"]);
+  assert.deepEqual(Object.keys(await import("../src/sync.ts")).sort(), ["sync"]);
 });

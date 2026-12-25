@@ -1,4 +1,4 @@
-// The server's half of a Postgres in the browser (`kybersql/pglite`): one function on one route, beside `sse()`.
+// `kybersql/pglite/server`: the server's half of a Postgres in the browser (`kybersql/pglite`), one function on one route.
 //
 //   const handler = (req: Request) => sync(req, sql.as(user), ["lists", "todos"], { user: id });
 //   export { handler as GET, handler as POST };
