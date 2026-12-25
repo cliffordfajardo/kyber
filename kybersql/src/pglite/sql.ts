@@ -49,7 +49,8 @@ export function deferred<T = void>(): { promise: Promise<T>; resolve(value: T): 
   return { promise, ...settle };
 }
 
-const generic = (code: string, message: string) => Object.assign(new Error(message), { code });
+/** An error of the client's own, as postgres.js words one. */
+export const generic = (code: string, message: string) => Object.assign(new Error(`${code}: ${message}`), { code });
 
 // ---------------------------------------------------------------------------------------------
 // A statement from a template.

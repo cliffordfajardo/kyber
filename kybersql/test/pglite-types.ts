@@ -20,6 +20,7 @@ export const open = (sql: Sql, where: Fragment) => sql<Todo[]>`select * from tod
 export const add = (sql: Sql | TransactionSql, row: Todo) => sql<Todo[]>`insert into todos ${sql(row)} returning *`;
 export const rename = (sql: Sql, row: Todo) => sql`update todos set ${sql(row, "title")}, ${sql(row, ["title"])} where id in ${sql([row.id])} and ${sql("id")} = ${row.id}`;
 export const generic = <T extends { id: string }>(sql: Sql, rows: T[]) => sql`insert into todos ${sql(rows)} ${sql(rows, "id")}`;
+export const undo = (sql: Sql) => sql.begin("read only", (tx) => tx.begin("read only", async (inner) => (await inner.rollback(), { saved: false })));
 export const both = (sql: Sql, row: Todo) => sql.begin((tx) => tx.savepoint("one", (sp) => sp.begin((inner) => add(inner, row))));
 
 // Each client is one, and so is an identity's, one with types of its own, and either's transaction.
@@ -28,7 +29,7 @@ open(server.as({ role: "ada" }), server`true`);
 declare const typed: ServerSql<{ [K in keyof typeof exact]: bigint }>;
 open(typed, typed`true`);
 add(server, todo), add(device, todo), add(serverTx, todo), add(deviceTx, todo);
-rename(server, todo), rename(device, todo), generic(server, [todo]), generic(device, [todo]), both(server, todo), both(device, todo);
+rename(server, todo), rename(device, todo), generic(server, [todo]), generic(device, [todo]), both(server, todo), both(device, todo), undo(server), undo(device);
 
 // Rows, their count and a live query's keep their types.
 export async function rows(sql: Sql) {

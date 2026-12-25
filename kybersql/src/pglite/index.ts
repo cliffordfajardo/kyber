@@ -13,7 +13,7 @@ import type { Helper } from "postgres";
 import { diff } from "../diff.ts";
 import type { LiveBatch, LiveEvent, LiveQuery, LiveQueryOptions, LiveStatus, SyncOptions, WatchHandlers } from "../live.ts";
 import { Engine, type EngineEvent, type RawChange, type RawResult, type SyncStatus } from "./engine.ts";
-import { asked, Builder, type Built, build, ConnectionError, Identifier, isTemplate, Join, JOIN, Parameter, reader, type Template } from "./sql.ts";
+import { asked, Builder, type Built, build, ConnectionError, generic, Identifier, isTemplate, Join, JOIN, Parameter, reader, type Template } from "./sql.ts";
 import { type Host, Tabs } from "./tabs.ts";
 import type { Text } from "./wire.ts";
 
@@ -181,8 +181,14 @@ export interface TransactionSql extends Tag, Helpers {
   /** Undoes what `run` did, and no more, when it throws. */
   savepoint<T>(run: (sql: TransactionSql) => T | Promise<T>): Promise<Unwrapped<T>>;
   savepoint<T>(name: string, run: (sql: TransactionSql) => T | Promise<T>): Promise<Unwrapped<T>>;
-  /** A savepoint, so that a function that begins a transaction can be called in one. */
+  /** A savepoint, so that a function that begins a transaction can be called in one. A mode is the transaction's own, or refused. */
   begin<T>(run: (sql: TransactionSql) => T | Promise<T>): Promise<Unwrapped<T>>;
+  begin<T>(mode: string, run: (sql: TransactionSql) => T | Promise<T>): Promise<Unwrapped<T>>;
+  /**
+   * Undoes the transaction, or the savepoint it is called in, without throwing: `begin()` resolves with
+   * what `run` returns. A query made after it is not sent, and rejects with `TRANSACTION_ROLLED_BACK`.
+   */
+  rollback(): Promise<void>;
 }
 
 /**
@@ -322,58 +328,88 @@ export function postgres(url: string, options: Options = {}): PgliteSql {
     return watch;
   };
 
-  const transaction = (tx: string): { sql: TransactionSql; failed: () => unknown } => {
-    let depth = 0;
-    let failure: { e: unknown } | undefined;
-    const run: Run = (built, simple) =>
-      call(built, simple, tx).catch((e) => {
-        failure ??= { e };
-        throw e;
+  /**
+   * Runs `run` in the transaction `tx`, begun in `mode`. The rules are those of postgres.js's `scope`, which
+   * kybersql's own transactions keep: a query that failed fails its scope, caught or not, and a scope that
+   * was rolled back sends nothing more.
+   */
+  const transaction = (tx: string, mode: string, run: Scoped): Promise<unknown> => {
+    let savepoints = 0;
+    const plainly = async (text: string) => void (await call({ text, params: [] }, true, tx));
+
+    const scope = async (run: Scoped, name?: string, above = () => false, outer = () => false): Promise<unknown> => {
+      let failure: { e: unknown } | undefined;
+      let rolled: Promise<void> | undefined;
+      let refused: Error | undefined;
+      let ended = false;
+      const stopped = () => rolled !== undefined || above();
+      const over = () => ended || outer();
+      if (above()) throw rolledBack();
+
+      const undo = (): Promise<void> => (name ? plainly(`rollback to ${name}`) : host.call("end", { tx, commit: false }));
+      const send: Run = async (built, simple) => {
+        if (stopped()) throw (refused ??= rolledBack());
+        if (over()) throw generic("UNSAFE_TRANSACTION", "The transaction has ended");
+        try {
+          return await call(built(), simple, tx);
+        } catch (e) {
+          failure ??= { e };
+          throw e;
+        }
+      };
+      const nest = (run: Scoped, label?: string) => scope(run, `"s${savepoints++}${label ? `_${label.replaceAll('"', '""')}` : ""}"`, stopped, over);
+      const sql = Object.assign(tag(send), {
+        savepoint: async (...args: [Scoped] | [string, Scoped]) => (args.length === 1 ? nest(args[0]) : nest(args[1], args[0])),
+        begin: async (...args: [Scoped] | [string, Scoped]) => {
+          const [asked, run] = args.length === 1 ? ["", args[0]] : args;
+          if (normal(asked) && normal(asked) !== normal(mode)) throw generic("NESTED_TRANSACTION_MODE", "A nested transaction runs in a savepoint, which can not change the transaction mode");
+          return nest(run);
+        },
+        rollback: async () => {
+          if (!rolled && over()) throw generic("UNSAFE_TRANSACTION", "The transaction has ended");
+          return (rolled ??= undo());
+        },
       });
-    const plainly = (text: string) => call({ text, params: [] }, true, tx);
-    // Named here, as postgres.js does: two of one name would hide each other.
-    const savepoint = async (...args: unknown[]) => {
-      const inner = args.pop() as (sql: TransactionSql) => unknown;
-      const name = `kybersql_${++depth}`;
-      const before = failure;
-      await plainly(`savepoint ${name}`);
+
+      if (name) await plainly(`savepoint ${name}`);
+      let result: unknown;
       try {
-        const result = await settled(inner(sql as unknown as TransactionSql));
-        if (failure !== before) throw failure!.e;
-        await plainly(`release ${name}`);
-        return result;
+        result = await settled(run(sql as unknown as TransactionSql));
+        // Postgres commits nothing after it.
+        if (failure && !stopped()) throw failure.e;
       } catch (e) {
-        await plainly(`rollback to ${name}`);
-        failure = before;
-        throw e;
+        ended = true;
+        await (stopped() ? rolled : undo())?.catch(() => {});
+        // What came after a failure was refused for it alone.
+        throw failure && (e as { code?: unknown } | null)?.code === "25P02" ? failure.e : e;
       }
+      if (stopped()) {
+        await rolled;
+        if (refused) throw refused;
+      } else if (!name) {
+        ended = true;
+        await host.call("end", { tx, commit: true }).catch((e) => {
+          // A query nobody waited for had failed.
+          throw e?.code === "25P02" ? generic("TRANSACTION_ROLLED_BACK", "The transaction was rolled back instead of committed") : e;
+        });
+      }
+      return result;
     };
-    const sql = Object.assign(tag(run), { savepoint, begin: (inner: (sql: TransactionSql) => unknown) => savepoint(inner) });
-    return { sql: sql as unknown as TransactionSql, failed: () => failure };
+    return scope(run);
   };
 
   const sql = Object.assign(
-    tag((built, simple) => patiently(call(built, simple)), openWatch),
+    tag((built, simple) => patiently(call(built(), simple)), openWatch),
     {
-      async begin(...args: unknown[]) {
-        const inner = args.pop() as (sql: TransactionSql) => unknown;
-        const tx = (await patiently(host.call("begin", { mode: (args[0] as string | undefined) ?? "" }))) as string;
+      async begin(...args: [Scoped] | [string, Scoped]) {
+        const [mode, run] = args.length === 1 ? ["", args[0]] : args;
+        const tx = await patiently(host.call("begin", { mode: normal(mode) }));
         transactions++;
-        const { sql, failed } = transaction(tx);
-        let result: unknown;
         try {
-          result = await settled(inner(sql));
-          const failure = failed() as { e: unknown } | undefined;
-          // Caught by the caller or not, Postgres commits nothing after it.
-          if (failure) throw failure.e;
-        } catch (e) {
-          await host.call("end", { tx, commit: false }).catch(() => {});
-          throw e;
+          return await transaction(tx, mode, run);
         } finally {
           transactions--;
         }
-        await host.call("end", { tx, commit: true });
-        return result;
       },
       async watch(first: any, ...rest: any[]) {
         if (Array.isArray(first?.raw)) return (sql as any)(first, ...rest).watch();
@@ -412,6 +448,11 @@ const WAITED_MS = 5000;
 /** What a transaction's function returned, each query sent where it is a list of them. A query's own rows are an array too, and stay as they are. */
 const settled = async (x: unknown): Promise<unknown> => (Array.isArray(x) ? Promise.all(x) : x);
 
+type Scoped = (sql: TransactionSql) => unknown;
+const rolledBack = () => generic("TRANSACTION_ROLLED_BACK", "The query was not sent, the transaction was rolled back with sql.rollback()");
+/** A transaction's mode, its words alone. */
+const normal = (mode: string) => mode.toLowerCase().replace(/[^a-z ]/g, "").replace(/\s+/g, " ").trim();
+
 /** The engine itself, where there is no other tab to share it with. */
 function inProcess(engine: Engine): Host {
   // What it says first, it says before the client that hears it is whole.
@@ -446,7 +487,8 @@ function resultOf(raw: RawResult, arrays: boolean): any {
 // ---------------------------------------------------------------------------------------------
 // Queries.
 
-type Run = (built: Built, simple: boolean) => Promise<RawResult | RawResult[]>;
+/** Sends a query, which is built once it is known to go, and in the same turn. */
+type Run = (built: () => Built, simple: boolean) => Promise<RawResult | RawResult[]>;
 type OpenWatch = (built: Built, options: AnyWatch) => Promise<Watch<any>>;
 type AnyWatch = Pick<LiveQueryOptions<any, true>, "key" | "signal" | "onError"> & WatchHandlers<any, true>;
 
@@ -483,7 +525,7 @@ class Query extends Promise<any> implements Template {
     this.#sent = true;
     // Built in the turn it was sent in, so that a row changed after is not what goes.
     try {
-      this.#run(build(this), this.#simple).then((raw) => this.#settle.resolve(Array.isArray(raw) ? raw.map((r) => resultOf(r, this.#arrays)) : resultOf(raw, this.#arrays)), this.#settle.reject);
+      this.#run(() => build(this), this.#simple).then((raw) => this.#settle.resolve(Array.isArray(raw) ? raw.map((r) => resultOf(r, this.#arrays)) : resultOf(raw, this.#arrays)), this.#settle.reject);
     } catch (e) {
       this.#settle.reject(e);
     }

@@ -88,3 +88,80 @@ live("a promise, or a piece made with another client, is refused where a value g
   const [server, device] = [w.as("ada"), w.device("ada")];
   for (const piece of [server`1`, server({ a: 1 }), server("a"), Promise.resolve(1)] as any[]) await assert.rejects(device`select ${piece}`.execute(), { code: "NOT_A_VALUE" });
 });
+
+type Story = (tx: TransactionSql, todo: (title: string) => New) => unknown;
+/** What a transaction gives, or the code or message it rejects with, and the titles it leaves. */
+const ROLLBACKS: Record<string, [story: Story, gives: unknown, leaves: string[], mode?: string]> = {
+  "undoes it all, and resolves": [async (tx, t) => (await add(tx, t("a")), await tx.rollback(), await tx.rollback(), { saved: false }), { saved: false }, []],
+  "recovers from a failed query": [async (tx) => (await tx`select 1 / 0`.catch(() => {}), await tx.rollback(), "ok"), "ok", []],
+  "leaves the error of what runs after it": [async (tx) => (await tx.rollback(), Promise.reject(new Error("mine"))), "mine", []],
+  "refuses a later query, caught or not": [async (tx, t) => (await tx.rollback(), await add(tx, t("a")).catch(() => {})), "TRANSACTION_ROLLED_BACK", []],
+  "refuses a later savepoint": [async (tx, t) => (await tx.rollback(), await tx.savepoint((sp) => add(sp, t("a")))), "TRANSACTION_ROLLED_BACK", []],
+  "in a savepoint undoes that alone": [
+    async (tx, t) => {
+      await add(tx, t("a"));
+      const inner = await tx.savepoint("one", async (sp) => (await add(sp, t("b")), await sp.rollback(), "undone"));
+      await add(tx, t("c"));
+      return inner;
+    },
+    "undone",
+    ["a", "c"],
+  ],
+  "in a nested begin undoes that alone, and what it refuses fails that alone": [
+    async (tx, t) => (await add(tx, t("a")), await tx.begin(async (inner) => (await inner.rollback(), await add(inner, t("b")))).catch((e) => e.code)),
+    "TRANSACTION_ROLLED_BACK",
+    ["a"],
+  ],
+  "of the outer, from a savepoint, undoes both": [async (tx, t) => (await tx.savepoint(async (sp) => (await add(sp, t("a")), await tx.rollback())), 1), 1, []],
+  "of the outer refuses the savepoint's next query": [(tx, t) => tx.savepoint(async (sp) => (await tx.rollback(), await add(sp, t("a")))), "TRANSACTION_ROLLED_BACK", []],
+};
+const SCOPES: typeof ROLLBACKS = {
+  "savepoints made at once are each kept": [async (tx, t) => (await Promise.all(["a", "b", "c"].map((x) => tx.savepoint((sp) => add(sp, t(x)))))).length, 3, ["a", "b", "c"]],
+  "a savepoint's name is any text, and two may share one": [
+    (tx, t) => tx.savepoint('a"b.c', async (sp) => (await add(sp, t("a")), await sp.savepoint('a"b.c', async (inner) => (await add(inner, t("b")), await inner.rollback())), 1)),
+    1,
+    ["a"],
+  ],
+  "the outer's query that fails in a savepoint fails the outer": [async (tx) => (await tx.savepoint(async () => await tx`select 1 / 0`).catch(() => {}), 1), "22012", []],
+  "a value that is not one fails it, caught or not": [async (tx, t) => (await add(tx, t("a")), await tx`select ${undefined as any}`.catch(() => {}), 1), "UNDEFINED_VALUE", []],
+  "a failure nobody waited for commits nothing": [(tx, t) => (add(tx, t("")).execute().catch(() => {}), 1), "TRANSACTION_ROLLED_BACK", []],
+  "a nested begin takes the outer's mode, however it is written": [async (tx) => (await tx.begin("READ  only", (inner) => inner<{ n: number }[]>`select 1 as n`))[0]!.n, 1, [], "read only"],
+  "a nested begin takes no other mode": [(tx) => tx.begin("read write", (inner) => inner`select 1`), "NESTED_TRANSACTION_MODE", [], "read only"],
+  "a nested begin takes no mode where the outer has none": [(tx) => tx.begin("read only", (inner) => inner`select 1`), "NESTED_TRANSACTION_MODE", []],
+  "a nested begin keeps the outer's mode": [(tx, t) => tx.begin((inner) => add(inner, t("a"))), "25006", [], "read only"],
+};
+
+for (const [about, stories] of [["rollback()", ROLLBACKS], ["a transaction", SCOPES]] as const)
+  live(`${about} does the same on both`, async (w) => {
+    await Promise.all(
+      ([["server", w.as("ada")], ["device", w.device("ada")]] as [string, Sql][]).map(async ([client, sql]) => {
+        for (const [name, [story, gives, leaves, mode = ""]] of Object.entries(stories)) {
+          const id = await list(sql, false);
+          const got = await sql.begin(mode, (tx) => story(tx, (title) => ({ list_id: id, title }))).catch((e) => e.code ?? e.message);
+          assert.deepEqual([got, (await find(sql, id)).map((t) => t.title)], [gives, leaves], `${client}: ${name}`);
+        }
+      }),
+    );
+  });
+
+live("a transaction that has ended sends nothing more", async (w) => {
+  for (const sql of [w.as("ada"), w.device("ada")] as Sql[]) {
+    const tx = await new Promise<TransactionSql>((is) => void sql.begin(async (tx) => is(tx)));
+    await sql`select 1`;
+    await assert.rejects(tx`select 1`.execute(), { code: "UNSAFE_TRANSACTION" });
+  }
+});
+
+live("what a device rolls back never reaches the server, and what it keeps does", async (w) => {
+  const ada = w.device("ada");
+  const id = await list(ada, false);
+  await ada.sync();
+  await ada.begin(async (tx) => (await add(tx, { list_id: id, title: "gone" }), await tx.rollback()));
+  await ada.begin(async (tx) => {
+    await add(tx, { list_id: id, title: "kept" });
+    await tx.savepoint(async (sp) => (await add(sp, { list_id: id, title: "gone too" }), await sp.rollback()));
+  });
+  await ada.sync();
+  assert.equal(ada.status.unsent, 0);
+  assert.deepEqual([...(await w.sql`select op, title from writes`)], [{ op: "INSERT", title: "kept" }]);
+});
