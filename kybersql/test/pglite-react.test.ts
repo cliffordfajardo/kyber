@@ -2,7 +2,7 @@
 import assert from "node:assert/strict";
 import { mock } from "node:test";
 import { Window } from "happy-dom";
-import { postgres, type Sql } from "../src/pglite/index.ts";
+import { postgres, type PgliteSql } from "../src/pglite/index.ts";
 import { sleep } from "./helpers.ts";
 import { list, worldOf } from "./pglite-server.ts";
 
@@ -33,7 +33,7 @@ live("a component shows a query written in place, its changes, and another when 
   await list(ada);
   let renders = 0;
   let datas = new Set<unknown>();
-  const { render, shows, unmount } = page(({ title, sql = ada }: { title: string | null; sql?: Sql }) => {
+  const { render, shows, unmount } = page(({ title, sql = ada }: { title: string | null; sql?: PgliteSql }) => {
     renders++;
     const state = useLive(title !== null && sql<Row[]>`select title from lists where title <> ${title} order by title`);
     datas.add(state.data);

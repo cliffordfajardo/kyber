@@ -178,7 +178,7 @@ live("a live query on the device follows its own writes, others', and what a ref
   assert.equal((await next).value.kind, "changed");
   await todos.close();
   assert.deepEqual([(await loop.next()).done, todos.status], [true, "closed"]);
-  await assert.rejects(ada.begin(async (tx) => tx`select 1`.watch()), /does not start in a transaction/);
+  await assert.rejects(ada.begin(async (tx) => (tx as any)`select 1`.watch()), /does not start in a transaction/);
 });
 
 live("part of a table, by a query, and as many parameters as it needs", async (w) => {

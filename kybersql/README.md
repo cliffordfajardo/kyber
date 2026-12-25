@@ -357,6 +357,19 @@ import { useLive } from "kybersql/pglite/react";
 const { data: todos, error } = useLive(sql<Todo[]>`select * from todos where list_id = ${id}`);
 ```
 
+A function that takes `Sql` from `kybersql/pglite` runs on your server too, since that type is what both clients do:
+
+```ts
+import type { Sql } from "kybersql/pglite";                           // not from "kybersql", whose Sql is a server's alone
+
+export const openTodos = (sql: Sql, listId: string) =>
+  sql<Todo[]>`select * from todos where list_id = ${listId} and not done`;
+
+await openTodos(sql.as(user), listId);                                // server
+const { data } = useLive(openTodos(sql, listId));                     // browser
+```
+
+- **Shared functions:** They can read the tables you sync, with SQL that needs no function or extension of yours. A count is of the rows the device holds, `current_user` is not the user, and a write the server will refuse succeeds on the device first. `TransactionSql` is either's transaction, `Fragment` a piece of a query, and `PgliteSql` the browser's whole client, with `sync()`, `status` and `forget()`. `instanceof PostgresError`, from `kybersql/pglite`, holds for both clients' errors. `sse()` does not take a shared function's query yet.
 - **Tables:** The device makes its tables from the server's catalog. Each served table needs a primary key and row-level security that applies to the user's role. Instead of names, an object of queries serves part of each table: ``{ todos: client`select id, title from todos where not archived` }``. Together they are one live query, within its limits (100,000 rows and 8 MB by default).
 - **Users:** The browser's `pglite.user` names whose rows a device holds. It has to be the role or a setting of `sql.as()`, or the `sub` of a setting that holds a JWT's claims, or the device is turned away: what Ada wrote offline cannot go out as Bob.
 - **Writes:** Each transaction on the device is one on the server, run as the user and made once however often it is sent. If the server refuses it, the device undoes it and calls `pglite.onRefused`, keeping it until that handler has heard.

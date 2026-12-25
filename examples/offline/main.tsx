@@ -1,5 +1,5 @@
 import { vector } from "@electric-sql/pglite-pgvector";
-import { postgres, type Sql, type SyncStatus } from "kybersql/pglite";
+import { type PgliteSql, postgres, type Sql, type SyncStatus } from "kybersql/pglite";
 import { useLive } from "kybersql/pglite/react";
 import { useEffect, useRef, useState } from "react";
 import { createRoot } from "react-dom/client";
@@ -26,7 +26,7 @@ function App() {
 }
 
 function Person({ user }: { user: string }) {
-  const [sql, setSql] = useState<Sql>();
+  const [sql, setSql] = useState<PgliteSql>();
   const [status, setStatus] = useState<SyncStatus>();
   const [notes, setNotes] = useState<string[]>([]);
   const [near, setNear] = useState("");

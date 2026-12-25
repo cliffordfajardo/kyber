@@ -3,7 +3,7 @@
 // client; IndexedDB is a directory.
 import assert from "node:assert/strict";
 import { Worker as Thread } from "node:worker_threads";
-import type { Sql } from "../src/pglite/index.ts";
+import type { PgliteSql } from "../src/pglite/index.ts";
 import { sleep } from "./helpers.ts";
 import { list, titles, until, type World, worldOf } from "./pglite-server.ts";
 
@@ -40,7 +40,7 @@ class WebWorker {
   }
 }
 
-async function tabs(w: World, run: (tab: () => Sql) => Promise<void>): Promise<void> {
+async function tabs(w: World, run: (tab: () => PgliteSql) => Promise<void>): Promise<void> {
   const dataDir = dir();
   Object.assign(globalThis, { location: { href: w.url }, Worker: WebWorker });
   try {

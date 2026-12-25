@@ -9,7 +9,7 @@
 // step, tabs.ts shares one database between tabs, and sql.ts is the tag. It imports nothing of Node's.
 import type { Extension } from "@electric-sql/pglite";
 import type pg from "postgres";
-import type { Fragment, Helper, Row, RowList } from "postgres";
+import type { Helper } from "postgres";
 import { diff } from "../diff.ts";
 import type { LiveBatch, LiveEvent, LiveQuery, LiveQueryOptions, LiveStatus, SyncOptions, WatchHandlers } from "../live.ts";
 import { Engine, type EngineEvent, type RawChange, type RawResult, type SyncStatus } from "./engine.ts";
@@ -17,9 +17,10 @@ import { asked, Builder, type Built, build, ConnectionError, Identifier, isTempl
 import { type Host, Tabs } from "./tabs.ts";
 import type { Text } from "./wire.ts";
 
-export { ConnectionError, PostgresError } from "./sql.ts";
+export { ConnectionError, type Parameter, PostgresError } from "./sql.ts";
 export type { SyncStatus } from "./engine.ts";
-export type { Row, RowList } from "postgres";
+export type { LiveBatch, LiveEvent, LiveStatus, SyncOptions } from "../live.ts";
+export type { Helper } from "postgres";
 
 /** What the Postgres on the device needs, and one of a server's does not: every option here is new, whatever postgres.js calls by the same name. */
 export interface PgliteOptions {
@@ -94,51 +95,102 @@ export interface Conflict {
   columns: Record<string, { mine: unknown; theirs: unknown }>;
 }
 
+/** A row nobody has typed. It is written here, rather than taken from postgres.js, so that a package that exports a query can name it. */
+export interface Row {
+  [column: string]: any;
+}
 type Rows = readonly (object | undefined)[];
+/** What a statement did, beside its rows. */
+interface ResultMeta {
+  /** The rows it returned, or changed. */
+  readonly count: number;
+  readonly command: string;
+  readonly columns: readonly { readonly name: string; readonly type: number }[];
+}
+/** A query's rows, with what it did: postgres.js's, less what only a connection to a server has. */
+export type RowList<T extends Rows> = T & Iterable<NonNullable<T[number]>> & ResultMeta;
+
 /** What a template takes, as postgres.js types it. */
-type Value = pg.ParameterOrFragment<never> | Parameter | PendingQuery<any> | readonly PendingQuery<any>[];
-type WatchOptions<T extends Rows> = Pick<LiveQueryOptions<T, true>, "key" | "signal" | "onError"> & WatchHandlers<T, true>;
+type Value = pg.ParameterOrFragment<never> | Parameter | Fragment | readonly Fragment[];
+/** What stands for `$1`, `$2` in a text. */
+type Params = readonly pg.ParameterOrJSON<never>[];
+export type WatchOptions<T extends Rows> = Pick<LiveQueryOptions<T, true>, "key" | "signal" | "onError"> & WatchHandlers<T, true>;
 
 /** A live query on the device: kybersql's handle, less what only a server has. Its `sync()` waits for the server, as kybersql's does, and so rejects with no network. */
 export type LocalLiveQuery<T extends Rows> = Pick<LiveQuery<T, true>, "status" | "initialData" | "data" | "sync" | "close" | "batches" | typeof Symbol.asyncIterator | typeof Symbol.asyncDispose>;
 
+/** A query in a transaction, which cannot be live: nobody else can see its rows yet. */
+export interface Statement<T extends Rows> extends Promise<RowList<T>> {
+  /** Sends it now rather than when it is awaited. */
+  execute(): this;
+  /** Each row as an array of its values. */
+  values(): Promise<T[number][keyof T[number]][][] & ResultMeta>;
+  /** Sends it as text alone, which allows several statements. */
+  simple(): this;
+  /** Fragments or values joined by this one: `` sql` and `.join(filters) ``. */
+  join(items: readonly (Value | false | null | undefined)[]): Fragment;
+}
+
+/** A piece of a query, for another to hold. */
+export type Fragment = Statement<any>;
+
 /** A query, sent when it is awaited, or a fragment of another. */
-export interface PendingQuery<T extends Rows> extends Promise<RowList<T>> {
+export interface PendingQuery<T extends Rows> extends Statement<T> {
   /** The query, live: its rows now, then again after every commit that changes them, whichever tab or user made it. */
   watch(options?: WatchOptions<T>): Promise<LocalLiveQuery<T>>;
   /** Row changes after the first result. */
   changes(options?: Pick<WatchOptions<T>, "key" | "signal">): AsyncIterable<LiveEvent<T, true>>;
-  /** Sends it now rather than when it is awaited. */
-  execute(): this;
-  /** Each row as an array of its values. */
-  values(): PendingQuery<T>;
-  /** Sends it as text alone, which allows several statements. */
-  simple(): this;
-  /** Fragments or values joined by this one: `` sql` and `.join(filters) ``. */
-  join(items: readonly (Value | false | null | undefined)[]): PendingQuery<Row[]>;
 }
 
-interface Tag {
-  <T extends Rows = Row[]>(template: TemplateStringsArray, ...values: readonly (Value | Helper<any, any>)[]): PendingQuery<T>;
+/**
+ * The tag, on the client and in a transaction. These are methods because TypeScript compares a method's
+ * parameters either way round. The parameters of a plain function type it compares strictly, and there
+ * kybersql's `sql`, which takes fragments of its own alone, would not be a `Sql` of this module's.
+ */
+interface Tags {
+  live<T extends Rows = Row[]>(template: TemplateStringsArray, ...values: readonly Value[]): PendingQuery<T>;
+  once<T extends Rows = Row[]>(template: TemplateStringsArray, ...values: readonly Value[]): Statement<T>;
+}
+type LiveTag = Tags["live"];
+type Tag = Tags["once"];
+
+/** Columns of a row, one by one or as a list. */
+type Columns<T> = readonly (keyof T & string)[] | [readonly (keyof T & string)[]];
+/** Not a template, which only the tag takes: `` sql`…${undefined}` `` would otherwise pass for a helper. */
+type NoTemplate = { readonly raw?: never };
+
+/** What `sql` has beside the tag, on the client and in a transaction. */
+interface Helpers {
   /** A name, quoted. */
-  (name: string): Fragment;
-  /** A row, rows, or a list, as the words before it need: `insert into t ${sql(row)}`, `set ${sql(row, "title")}`, `in ${sql(ids)}`. */
-  <T extends object | readonly unknown[] | string, K extends readonly unknown[]>(value: T, ...columns: K): Helper<T, K>;
+  (name: string): Helper<string, []>;
+  /** Rows, a list, or a row, as the words before it need: `insert into t ${sql(row)}`, `set ${sql(row, "title")}`, `in ${sql(ids)}`. */
+  <T extends object, K extends Columns<T>>(rows: readonly T[], ...columns: K): Helper<readonly T[], K>;
+  <T extends readonly unknown[]>(list: T & NoTemplate): Helper<T, []>;
+  <T extends object, K extends Columns<T>>(row: T & NoTemplate & { [Symbol.iterator]?: never }, ...columns: K): Helper<T, K>;
   /** SQL from a string: never with a user's values in the string itself. */
-  unsafe<T extends Rows = Row[]>(query: string, parameters?: readonly unknown[]): PendingQuery<T>;
-  json(value: unknown): Parameter;
+  unsafe<T extends Rows = Row[]>(query: string, parameters?: Params): Statement<T>;
+  json(value: pg.JSONValue): Parameter;
   typed(value: unknown, oid: number): Parameter;
 }
 
 /** A transaction's result, its promises awaited where it is a list of them, as kybersql's is. */
 type Unwrapped<T> = T extends readonly any[] ? { -readonly [K in keyof T]: Awaited<T[K]> } : T;
 
-/** A transaction on the device, which the server makes one of its own. */
-export interface TransactionSql extends Tag {
+/** A transaction, of this client or of kybersql's. The server makes a device's one of its own. */
+export interface TransactionSql extends Tag, Helpers {
+  /** Undoes what `run` did, and no more, when it throws. */
   savepoint<T>(run: (sql: TransactionSql) => T | Promise<T>): Promise<Unwrapped<T>>;
+  savepoint<T>(name: string, run: (sql: TransactionSql) => T | Promise<T>): Promise<Unwrapped<T>>;
+  /** A savepoint, so that a function that begins a transaction can be called in one. */
+  begin<T>(run: (sql: TransactionSql) => T | Promise<T>): Promise<Unwrapped<T>>;
 }
 
-export interface Sql extends Tag, AsyncDisposable {
+/**
+ * What `sql` does on the server and in the browser alike: kybersql's client is one of these, and so is this
+ * module's, so a function that takes it runs on both. What only a device has is in `PgliteSql`.
+ */
+export interface Sql extends LiveTag, Tag, Helpers, AsyncDisposable {
+  unsafe<T extends Rows = Row[]>(query: string, parameters?: Params): PendingQuery<T>;
   /**
    * Runs `run` in a transaction, committed when it resolves and rolled back when it throws. The server
    * takes it or refuses it whole. The device has one connection: use the `sql` it is given, since the
@@ -147,12 +199,18 @@ export interface Sql extends Tag, AsyncDisposable {
   begin<T>(run: (sql: TransactionSql) => T | Promise<T>): Promise<Unwrapped<T>>;
   begin<T>(mode: string, run: (sql: TransactionSql) => T | Promise<T>): Promise<Unwrapped<T>>;
   /** A query, live: `` sql.watch`…` `` is `` sql`…`.watch() ``. */
-  watch<T extends Rows = Row[]>(template: TemplateStringsArray, ...values: readonly (Value | Helper<any, any>)[]): Promise<LocalLiveQuery<T>>;
+  watch<T extends Rows = Row[]>(template: TemplateStringsArray, ...values: readonly Value[]): Promise<LocalLiveQuery<T>>;
   watch<T extends Rows>(query: PendingQuery<T>, options?: WatchOptions<T>): Promise<LocalLiveQuery<T>>;
   /** A plain SQL string, live: `sql.watch("select … where owner = $1", [owner], options)`. */
-  watch<T extends Rows = Row[]>(query: string, parameters?: readonly unknown[], options?: WatchOptions<T>): Promise<LocalLiveQuery<T>>;
+  watch<T extends Rows = Row[]>(query: string, parameters?: Params, options?: WatchOptions<T>): Promise<LocalLiveQuery<T>>;
   /** A plain SQL string with no parameters, live: `sql.watch("select …", options)`. */
   watch<T extends Rows = Row[]>(query: string, options: WatchOptions<T>): Promise<LocalLiveQuery<T>>;
+  /** Closes the client. What a device has not sent stays there, and goes when it is next opened. */
+  end(): Promise<void>;
+}
+
+/** What `postgres()` returns: `Sql`, and what only a device has. */
+export interface PgliteSql extends Sql {
   /**
    * Resolves once every write made here before the call has reached the server or been refused, and
    * every commit the server had by then is here. Rejects after `timeout` milliseconds, 10,000 by default.
@@ -160,8 +218,6 @@ export interface Sql extends Tag, AsyncDisposable {
   sync(options?: SyncOptions): Promise<void>;
   /** Whether the device follows the server, and what it has yet to send. */
   readonly status: SyncStatus;
-  /** Closes the client. What it has not sent stays on the device, and goes when it is next opened. */
-  end(): Promise<void>;
   /** Closes the client and deletes this user's rows from the device: for signing out. Refused while writes are unsent, unless forced. */
   forget(options?: { force?: boolean }): Promise<void>;
 }
@@ -170,7 +226,7 @@ export interface Sql extends Tag, AsyncDisposable {
  * A Postgres on this device, in step with yours. `url` is the route that `syncTables()` answers. It returns
  * at once: the first query on a new device waits for its tables, and every other runs on what is here.
  */
-export function postgres(url: string, options: Options = {}): Sql {
+export function postgres(url: string, options: Options = {}): PgliteSql {
   const { user = "", extensions = {}, headers, credentials, dataDir, initialSyncTimeout = 30_000, onStatus, onRefused, onConflict } = known(options);
   if (typeof url !== "string" || !url || /^postgres(ql)?:/.test(url)) throw new TypeError("postgres() from kybersql/pglite takes the URL of a route that syncTables() answers");
   const { location, navigator } = globalThis as { location?: { href: string }; navigator?: { locks?: unknown } };
@@ -275,23 +331,24 @@ export function postgres(url: string, options: Options = {}): Sql {
         throw e;
       });
     const plainly = (text: string) => call({ text, params: [] }, true, tx);
-    const sql = Object.assign(tag(run), {
-      async savepoint(inner: (sql: TransactionSql) => unknown) {
-        const name = `kybersql_${++depth}`;
-        const before = failure;
-        await plainly(`savepoint ${name}`);
-        try {
-          const result = await settled(inner(sql as unknown as TransactionSql));
-          if (failure !== before) throw failure!.e;
-          await plainly(`release ${name}`);
-          return result;
-        } catch (e) {
-          await plainly(`rollback to ${name}`);
-          failure = before;
-          throw e;
-        }
-      },
-    });
+    // Named here, as postgres.js does: two of one name would hide each other.
+    const savepoint = async (...args: unknown[]) => {
+      const inner = args.pop() as (sql: TransactionSql) => unknown;
+      const name = `kybersql_${++depth}`;
+      const before = failure;
+      await plainly(`savepoint ${name}`);
+      try {
+        const result = await settled(inner(sql as unknown as TransactionSql));
+        if (failure !== before) throw failure!.e;
+        await plainly(`release ${name}`);
+        return result;
+      } catch (e) {
+        await plainly(`rollback to ${name}`);
+        failure = before;
+        throw e;
+      }
+    };
+    const sql = Object.assign(tag(run), { savepoint, begin: (inner: (sql: TransactionSql) => unknown) => savepoint(inner) });
     return { sql: sql as unknown as TransactionSql, failed: () => failure };
   };
 
@@ -344,7 +401,7 @@ export function postgres(url: string, options: Options = {}): Sql {
     },
   );
   Object.defineProperty(sql, "status", { get: () => status, enumerable: true });
-  return sql as unknown as Sql;
+  return sql as unknown as PgliteSql;
 }
 
 export default postgres;
@@ -352,11 +409,8 @@ export default postgres;
 /** How long a statement waits for a transaction before the client says what may be wrong. */
 const WAITED_MS = 5000;
 
-/** What a transaction's function returned, each query sent where it is a list of them. */
-const settled = async (result: unknown): Promise<unknown> => {
-  const x = await result;
-  return Array.isArray(x) ? Promise.all(x) : x;
-};
+/** What a transaction's function returned, each query sent where it is a list of them. A query's own rows are an array too, and stay as they are. */
+const settled = async (x: unknown): Promise<unknown> => (Array.isArray(x) ? Promise.all(x) : x);
 
 /** The engine itself, where there is no other tab to share it with. */
 function inProcess(engine: Engine): Host {

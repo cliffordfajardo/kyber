@@ -3,7 +3,11 @@
 // `` sql`…` `` the same statement is written again here, from its src/build.js and src/types.js at the
 // version package.json pins; test/pglite-sql.test.ts holds the two together.
 
-/** What the server or the device's own Postgres refused, its fields under postgres.js's names. */
+/**
+ * What the server or the device's own Postgres refused, its fields under postgres.js's names. What kybersql's
+ * client rejects with is one of these too, by its name, since its class is the driver's: a function that runs
+ * on both catches either.
+ */
 export class PostgresError extends Error {
   override name = "PostgresError";
   /** The SQLSTATE. */
@@ -20,15 +24,21 @@ export class PostgresError extends Error {
     super(fields.message);
     Object.assign(this, fields);
   }
+  static override [Symbol.hasInstance](x: unknown): boolean {
+    return x instanceof Error && x.name === "PostgresError";
+  }
 }
 
-/** The device's database was closed, or could not be opened, before it answered. */
+/** The device's database was closed, or could not be opened, before it answered. kybersql's is one of these too, as with `PostgresError`. */
 export class ConnectionError extends Error {
   override name = "ConnectionError";
   readonly code: string;
   constructor(code: string, message: string, cause?: unknown) {
     super(message, cause === undefined ? undefined : { cause });
     this.code = code;
+  }
+  static override [Symbol.hasInstance](x: unknown): boolean {
+    return x instanceof Error && x.name === "ConnectionError";
   }
 }
 
@@ -157,6 +167,8 @@ const spaced = (a: string, b: string) => (a && b && !/\s$/.test(a) && !/^\s/.tes
 function bind(x: unknown, o: Bound[]): string {
   const value = x instanceof Parameter ? x.value : x;
   if (value === undefined) throw generic("UNDEFINED_VALUE", "Undefined values are not allowed");
+  // Sent as it is, it would be the text "[object Promise]".
+  if (typeof (value as { then?: unknown } | null)?.then === "function") throw generic("NOT_A_VALUE", "A promise is not a value, and nor is a query or helper made with another client's sql: await it, or make it with this one");
   // No type of its own: the statement gives it one, as postgres.js leaves it to.
   const oid = x instanceof Parameter ? x.type : 0;
   // What a worker could not be sent, such as a Temporal date, is its text, as postgres.js writes it.

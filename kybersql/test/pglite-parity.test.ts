@@ -1,8 +1,7 @@
 // Where code written for `kybersql` runs on a device: each of these does there what it does on a server, or says why not.
 import assert from "node:assert/strict";
 import { after, mock, test } from "node:test";
-import type { Sql as ServerSql } from "../src/index.ts";
-import { postgres, type RefusedWrite, type Sql } from "../src/pglite/index.ts";
+import { postgres, type RefusedWrite, type PgliteSql, type Sql } from "../src/pglite/index.ts";
 import { sleep } from "./helpers.ts";
 import { list, titles, until, type World, worldOf } from "./pglite-server.ts";
 
@@ -12,7 +11,7 @@ after(() => warn.mock.restore());
 const warnings = (like: RegExp) => warn.mock.calls.filter((c) => like.test(String(c.arguments[0]))).length;
 
 /** The same client twice, by what both have: on the server as the user, and on a device of theirs. */
-const both = (w: World): [name: string, sql: Sql][] => [["server", w.as("ada") as ServerSql as unknown as Sql], ["device", w.device("ada")]];
+const both = (w: World): [name: string, sql: Sql][] => [["server", w.as("ada")], ["device", w.device("ada")]];
 
 live("a live query's sync() waits for what the server had", async (w) => {
   for (const [name, sql] of both(w)) {

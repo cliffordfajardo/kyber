@@ -7,7 +7,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, before, test } from "node:test";
 import { postgres, type Sql } from "../src/index.ts";
-import type { PgliteOptions, Sql as DeviceSql } from "../src/pglite/index.ts";
+import type { PgliteOptions, PgliteSql as DeviceSql, Sql as EitherSql } from "../src/pglite/index.ts";
 import { postgres as device } from "../src/pglite/index.ts";
 import { syncTables, type SyncTablesOptions } from "../src/pglite/server.ts";
 import { dropWithWorker, liveSkip, sleep } from "./helpers.ts";
@@ -57,9 +57,12 @@ export class World {
   readonly #server: Server;
   readonly #sockets: Map<Socket, string>;
   readonly #devices: DeviceSql[] = [];
+  /** The writes being answered. */
+  readonly #answering: Set<Promise<unknown>>;
 
-  private constructor(admin: Postgres, name: string, sql: Sql, server: Server, net: Net, sockets: Map<Socket, string>) {
+  private constructor(admin: Postgres, name: string, sql: Sql, server: Server, net: Net, sockets: Map<Socket, string>, answering: Set<Promise<unknown>>) {
     this.#sockets = sockets;
+    this.#answering = answering;
     this.#admin = admin;
     this.#name = name;
     this.sql = sql;
@@ -77,6 +80,7 @@ export class World {
     const net: Net = { state: "up", posts: 0, away: new Set() };
     let world: World;
     const sockets = new Map<Socket, string>();
+    const answering = new Set<Promise<unknown>>();
     const server = createServer((req, res) => {
       const user = String(req.headers.authorization ?? "");
       if (net.state === "down" || net.away.has(user)) return void req.socket.destroy();
@@ -85,10 +89,11 @@ export class World {
         res.end = () => (req.socket.destroy(), res);
       }
       if (!user) return void res.writeHead(401).end();
-      void syncTables(res, { client: world.as(user), tables: world.tables, onError() {}, ...world.options });
+      const answered = syncTables(res, { client: world.as(user), tables: world.tables, onError() {}, ...world.options });
+      if (req.method === "POST") answering.add(answered), void answered.finally(() => answering.delete(answered));
     });
     await new Promise<void>((up) => server.listen(0, "127.0.0.1", up));
-    return (world = new World(admin, name, sql, server, net, sockets));
+    return (world = new World(admin, name, sql, server, net, sockets, answering));
   }
 
   as(user: string): Sql {
@@ -113,8 +118,14 @@ export class World {
     else this.net.away.delete(user);
   }
 
+  /** Ends every device, and waits for what they had sent, so that none of it arrives in the next test's empty tables. */
+  async leave(): Promise<void> {
+    await Promise.all(this.#devices.splice(0).map((d) => d.end()));
+    await Promise.allSettled(this.#answering);
+  }
+
   async end(): Promise<void> {
-    await Promise.all(this.#devices.map((d) => d.end()));
+    await this.leave();
     this.#server.closeAllConnections();
     this.#server.close();
     await this.sql.end();
@@ -147,7 +158,11 @@ export async function worldOf(name: string): Promise<{ world(): World; live(name
         w.tables = ["lists", "todos", "counters"];
         w.options = {};
         await w.sql`truncate lists, todos, counters, writes`;
-        await run(w);
+        try {
+          await run(w);
+        } finally {
+          await w.leave();
+        }
       }),
   };
 }
@@ -159,5 +174,5 @@ export async function until(what: string, is: () => boolean | Promise<boolean>):
   }
   assert.fail(`never: ${what}`);
 }
-export const titles = async (sql: DeviceSql): Promise<string[]> => (await sql<{ title: string }[]>`select title from todos order by title`).map((t) => t.title);
-export const list = async (sql: DeviceSql, shared = true): Promise<string> => (await sql<{ id: string }[]>`insert into lists ${sql({ title: "home", shared })} returning id`)[0]!.id;
+export const titles = async (sql: EitherSql): Promise<string[]> => (await sql<{ title: string }[]>`select title from todos order by title`).map((t) => t.title);
+export const list = async (sql: EitherSql, shared = true): Promise<string> => (await sql<{ id: string }[]>`insert into lists ${sql({ title: "home", shared })} returning id`)[0]!.id;
