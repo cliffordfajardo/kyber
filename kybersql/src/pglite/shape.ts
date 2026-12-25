@@ -103,13 +103,13 @@ from pg_class c join pg_namespace n on n.oid = c.relnamespace where c.oid = to_r
 const SESSION = /\b(current_setting|current_user|session_user|current_role|user|current_catalog|current_database|current_schema|inet_client_addr|pg_backend_pid|txid_current|pg_current_xact_id)\b/i;
 
 function refuse(code: string, message: string): Error {
-  return Object.assign(new Error(`sync(): ${message}`), { code });
+  return Object.assign(new Error(`syncTables(): ${message}`), { code });
 }
 
 /** Reads the served tables as the user, and refuses what a device could not hold or this user's policies do not cover. */
 export async function served(user: Sql, tables: Synced): Promise<Served> {
   const asked: [string, PendingQuery<any> | undefined][] = Array.isArray(tables) ? tables.map((t) => [t, undefined]) : Object.entries(tables as Record<string, PendingQuery<any>>);
-  if (!asked.length) throw new TypeError("sync() takes the tables a device holds: [\"todos\"], or { todos: sql`select …` }");
+  if (!asked.length) throw new TypeError("syncTables() takes the tables a device holds: [\"todos\"], or { todos: sql`select …` }");
   const rows = await Promise.all(
     asked.map(async ([name, query]) => {
       const [[found] = [], picked] = await Promise.all([user.unsafe(CATALOG, [name]).values() as unknown as Promise<string[][]>, query && user.unsafe(query.text, query.parameters as never[]).describe()]);

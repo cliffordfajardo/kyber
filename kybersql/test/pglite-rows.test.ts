@@ -1,4 +1,4 @@
-// What a device and the server send each other through `sync()`: transactions, keys, values, schemas and vectors.
+// What a device and the server send each other through `syncTables()`: transactions, keys, values, schemas and vectors.
 import assert from "node:assert/strict";
 import { vector } from "@electric-sql/pglite-pgvector";
 import type { RefusedWrite } from "../src/pglite/index.ts";

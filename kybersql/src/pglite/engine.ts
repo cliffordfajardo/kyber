@@ -435,7 +435,7 @@ export class Engine {
     try {
       const has = this.#tag !== undefined && this.#shape;
       const response = await this.#request({ headers: { accept: "text/event-stream", ...(has && { [SHAPE]: has.hash, "last-event-id": this.#tag! }) }, signal: over.signal });
-      if (!response.headers.get("content-type")?.startsWith("text/event-stream")) throw new HttpError(406, `${this.#options.url} is not a route that sync() answers`);
+      if (!response.headers.get("content-type")?.startsWith("text/event-stream")) throw new HttpError(406, `${this.#options.url} is not a route that syncTables() answers`);
       const reader = response.body!.pipeThrough(new TextDecoderStream() as unknown as ReadableWritablePair<string, Uint8Array>).getReader();
       let shape: Shape | undefined;
       let rest: string[] = [];

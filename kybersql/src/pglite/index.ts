@@ -1,5 +1,5 @@
 // `kybersql/pglite`: the same `sql`, on a Postgres in the browser that works offline and keeps itself in step
-// with yours, through a route of your server that `sync()` from `kybersql/pglite/server` answers.
+// with yours, through a route of your server that `syncTables()` from `kybersql/pglite/server` answers.
 //
 //   const sql = postgres("/api/sync", { user: session.userId });
 //   await sql`insert into todos ${sql({ title })}`;
@@ -23,7 +23,7 @@ export type { Row, RowList } from "postgres";
 
 export interface Options {
   /**
-   * Whose rows these are: the same id the server gives `sync()`. Each user of a browser has a database of
+   * Whose rows these are: the same id the server gives `syncTables()`. Each user of a browser has a database of
    * their own there, and one user's unsent writes wait for that user.
    */
   user?: string;
@@ -57,7 +57,7 @@ export interface RowWrite {
 
 /** A transaction the server refused, whole. */
 export interface RefusedWrite {
-  /** The SQLSTATE: 42501 for a policy or a grant, 23505 for a unique value taken, 02000 for a row that is gone, 40001 for a conflict where `sync()` refuses them. */
+  /** The SQLSTATE: 42501 for a policy or a grant, 23505 for a unique value taken, 02000 for a row that is gone, 40001 for a conflict where `syncTables()` refuses them. */
   code: string;
   message: string;
   table?: string;
@@ -139,12 +139,12 @@ export interface Sql extends Tag, AsyncDisposable {
 }
 
 /**
- * A Postgres on this device, in step with yours. `url` is the route that `sync()` answers. It returns
+ * A Postgres on this device, in step with yours. `url` is the route that `syncTables()` answers. It returns
  * at once: the first query on a new device waits for its tables, and every other runs on what is here.
  */
 export function postgres(url: string, options: Options = {}): Sql {
   const { user = "", extensions = {}, headers, credentials, connect_timeout = 30, onStatus, onRefused, onConflict } = options;
-  if (typeof url !== "string" || !url || /^postgres(ql)?:/.test(url)) throw new TypeError("postgres() from kybersql/pglite takes the URL of a route that sync() answers");
+  if (typeof url !== "string" || !url || /^postgres(ql)?:/.test(url)) throw new TypeError("postgres() from kybersql/pglite takes the URL of a route that syncTables() answers");
   const { location, navigator } = globalThis as { location?: { href: string }; navigator?: { locks?: unknown } };
   const route = location ? new URL(url, location.href).href : url;
   if (!location && !/^https?:/.test(route)) throw new TypeError("Outside a browser, the route's URL is a whole one");

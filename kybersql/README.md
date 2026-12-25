@@ -325,15 +325,15 @@ export const appRouter = t.router({
 
 ### Offline
 
-`kybersql/pglite` is the same `sql` on a Postgres in the browser ([PGlite](https://pglite.dev), an optional peer). It reads and writes with no network, and syncs with yours through a route that `sync()` answers:
+`kybersql/pglite` is the same `sql` on a Postgres in the browser ([PGlite](https://pglite.dev), an optional peer). It reads and writes with no network, and syncs with yours through a route that `syncTables()` answers:
 
 ```ts
-import { sync } from "kybersql/pglite/server";
+import { syncTables } from "kybersql/pglite/server";
 
 async function handler(req: Request) {                                // GET streams rows, POST takes writes
   const { userId } = await session(req);
   const user = sql.as({ role: "authenticated", settings: { "app.user_id": userId } });
-  return sync(req, user, ["lists", "todos"], { user: userId });
+  return syncTables(req, user, ["lists", "todos"], { user: userId });
 }
 export { handler as GET, handler as POST };
 ```
@@ -349,7 +349,7 @@ await using todos = await sql`select * from todos order by created_at`.watch({ k
 
 - **Tables:** The device makes its tables from the server's catalog. Each served table needs a primary key and row-level security that applies to the user's role. Instead of names, an object of queries serves part of each table: ``{ todos: user`select id, title from todos where not archived` }``. Together they are one live query, within its limits (100,000 rows and 8 MB by default).
 - **Writes:** Each transaction on the device is one on the server, run as the user and made once however often it is sent. If the server refuses it, the device undoes it and calls `onRefused`.
-- **Conflicts:** An update sends only the columns it changed. For the same column, the last to arrive wins, and `onConflict` tells its writer what it replaced. `sync(…, { conflict: "refuse" })` refuses it instead.
+- **Conflicts:** An update sends only the columns it changed. For the same column, the last to arrive wins, and `onConflict` tells its writer what it replaced. `syncTables(…, { conflict: "refuse" })` refuses it instead.
 - **Extensions:** `postgres(url, { extensions: { vector } })`, with `vector` from `@electric-sql/pglite-pgvector`, runs pgvector queries offline.
 - **State:** `sql.status` is `{ status, unsent, error }`. `sql.sync()` waits until earlier writes have reached the server. `sql.forget()` deletes the user's data from the device, for signing out.
 - **Limits:** `set n = n + 1` sends the resulting number, not the sum. The device has one connection, so use the `sql` that `begin()` gives you inside it. Cursors, `types`, `transform`, Standard Queries and the ORM adapters are not there yet. The page needs https or localhost, and a service worker to open offline.

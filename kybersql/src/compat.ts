@@ -619,7 +619,7 @@ function client(p: Parts, end: (o?: { timeout?: number }) => Promise<void>, iden
   return sql;
 }
 
-/** The client each identity's `sql` was made from, and the identity: for `sync()`, which keeps its own table as the client and touches the app's as the user. */
+/** The client each identity's `sql` was made from, and the identity: for `syncTables()`, which keeps its own table as the client and touches the app's as the user. */
 export const madeFrom = new WeakMap<object, { readonly root: () => Sql; readonly identity: Identity | undefined; readonly client: object }>();
 
 type Fn = (sql: PgSql) => unknown;

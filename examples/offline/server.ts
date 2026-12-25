@@ -2,7 +2,7 @@ import { readFile } from "node:fs/promises";
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
 import { extname } from "node:path";
 import { postgres } from "kybersql";
-import { sync } from "kybersql/pglite/server";
+import { syncTables } from "kybersql/pglite/server";
 
 const url = process.env.DATABASE_URL;
 if (!url) throw new Error("Set DATABASE_URL to a Postgres database with kyber and pgvector installed");
@@ -20,7 +20,7 @@ async function handle(req: IncomingMessage, res: ServerResponse) {
     if (!users.has(user)) return void res.writeHead(401).end();
     if (unplugged.has(user)) return void req.socket.destroy();
     follow(user, res);
-    return sync(res, sql.as({ role: "offline_example_user", settings: { "app.user_id": user } }), ["tasks"], { user });
+    return syncTables(res, sql.as({ role: "offline_example_user", settings: { "app.user_id": user } }), ["tasks"], { user });
   }
 
   if (path === "/network" && req.method === "POST") return network(req, res);

@@ -51,5 +51,5 @@ test("what an app may import of each is what its docs name", async () => {
   assert.deepEqual(Object.keys(await import("../src/browser.ts")).sort(), ["ServedError", "live"]);
   assert.deepEqual(Object.keys(await import("../src/react.ts")).sort(), ["ServedError", "useLive"]);
   assert.deepEqual(Object.keys(await import("../src/pglite/index.ts")).sort(), ["ConnectionError", "PostgresError", "default", "postgres"]);
-  assert.deepEqual(Object.keys(await import("../src/pglite/server.ts")).sort(), ["sync"]);
+  assert.deepEqual(Object.keys(await import("../src/pglite/server.ts")).sort(), ["syncTables"]);
 });

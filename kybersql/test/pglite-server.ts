@@ -1,4 +1,4 @@
-// A server of a test's own for `sync()`: its database, its route, and a network that can be taken away.
+// A server of a test's own for `syncTables()`: its database, its route, and a network that can be taken away.
 import assert from "node:assert/strict";
 import { mkdtempSync, rmSync } from "node:fs";
 import { createServer, type Server } from "node:http";
@@ -9,7 +9,7 @@ import { after, before, test } from "node:test";
 import { postgres, type Sql } from "../src/index.ts";
 import type { Options, Sql as DeviceSql } from "../src/pglite/index.ts";
 import { postgres as device } from "../src/pglite/index.ts";
-import { sync, type SyncServeOptions } from "../src/pglite/server.ts";
+import { syncTables, type SyncTablesOptions } from "../src/pglite/server.ts";
 import { dropWithWorker, liveSkip, sleep } from "./helpers.ts";
 import { Postgres } from "./reference/index.ts";
 
@@ -51,7 +51,7 @@ export class World {
   readonly url: string;
   readonly net: Net;
   tables: any = ["lists", "todos", "counters"];
-  options: SyncServeOptions = {};
+  options: SyncTablesOptions = {};
   readonly #admin: Postgres;
   readonly #name: string;
   readonly #server: Server;
@@ -85,7 +85,7 @@ export class World {
         res.end = () => (req.socket.destroy(), res);
       }
       if (!user) return void res.writeHead(401).end();
-      void sync(res, world.as(user), world.tables, { user, onError() {}, ...world.options });
+      void syncTables(res, world.as(user), world.tables, { user, onError() {}, ...world.options });
     });
     await new Promise<void>((up) => server.listen(0, "127.0.0.1", up));
     return (world = new World(admin, name, sql, server, net, sockets));

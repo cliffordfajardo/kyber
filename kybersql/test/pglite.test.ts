@@ -1,4 +1,4 @@
-// A Postgres on the device and one on the server, in step through `sync()`: a real Postgres with kyber, real HTTP,
+// A Postgres on the device and one on the server, in step through `syncTables()`: a real Postgres with kyber, real HTTP,
 // and devices that are PGlite in this process. Here, the network and conflicts; pglite-rows.test.ts has what is
 // sent, and pglite-security.test.ts whose.
 import assert from "node:assert/strict";

@@ -1,6 +1,6 @@
 // `kybersql/pglite/server`: the server's half of a Postgres in the browser (`kybersql/pglite`), one function on one route.
 //
-//   const handler = (req: Request) => sync(req, sql.as(user), ["lists", "todos"], { user: id });
+//   const handler = (req: Request) => syncTables(req, sql.as(user), ["lists", "todos"], { user: id });
 //   export { handler as GET, handler as POST };
 //
 // A GET streams the tables' rows as the user may read them, then every commit's changes. A POST runs
@@ -22,7 +22,7 @@ import { type Answer, type Answers, type Change, DEVICE, type Down, type Refusal
 
 export type { Synced } from "./shape.ts";
 
-export interface SyncServeOptions {
+export interface SyncTablesOptions {
   /**
    * Whose rows these are: the id the browser names in `postgres(url, { user })`. A device that holds
    * another user's is turned away, so what one user wrote offline never goes out as the next one.
@@ -79,13 +79,13 @@ interface Device {
  * became of its writes. Takes a fetch `Request`, answered by the `Response` this returns, or Node's
  * `ServerResponse`. `client` is `sql.as(user)`, as whom every read and write runs.
  */
-export function sync(to: Request, client: ServeClient, tables: Synced, options?: SyncServeOptions): Promise<Response>;
-export function sync(to: NodeResponse, client: ServeClient, tables: Synced, options?: SyncServeOptions): Promise<void>;
-export async function sync(to: Request | NodeResponse, client: ServeClient, tables: Synced, options: SyncServeOptions = {}): Promise<Response | void> {
+export function syncTables(to: Request, client: ServeClient, tables: Synced, options?: SyncTablesOptions): Promise<Response>;
+export function syncTables(to: NodeResponse, client: ServeClient, tables: Synced, options?: SyncTablesOptions): Promise<void>;
+export async function syncTables(to: Request | NodeResponse, client: ServeClient, tables: Synced, options: SyncTablesOptions = {}): Promise<Response | void> {
   const made = madeFrom.get(client);
-  if (!made) throw new TypeError("sync() takes the sql of a user after the request: sync(req, sql.as({ role, settings }), tables)");
+  if (!made) throw new TypeError("syncTables() takes the sql of a user after the request: syncTables(req, sql.as({ role, settings }), tables)");
   if (made.identity && options.user === undefined)
-    throw new TypeError("sync() needs to know whose rows these are: name the user in its options, { user: id }, and the same in the browser's postgres(url, { user: id })");
+    throw new TypeError("syncTables() needs to know whose rows these are: name the user in its options, { user: id }, and the same in the browser's postgres(url, { user: id })");
   const { conflict = "overwrite" } = options;
   if (conflict !== "overwrite" && conflict !== "refuse") throw new TypeError('conflict is "overwrite" or "refuse"');
   const root = made.root();
@@ -121,7 +121,7 @@ export async function sync(to: Request | NodeResponse, client: ServeClient, tabl
 }
 
 /** The answer to a POST, or to a request turned away; nothing for a stream, which has begun. */
-async function handle(asked: Asked, root: Sql, user: Sql, key: object, tables: Synced, options: SyncServeOptions, open: () => Outlet): Promise<{ status: number; body: string } | undefined> {
+async function handle(asked: Asked, root: Sql, user: Sql, key: object, tables: Synced, options: SyncTablesOptions, open: () => Outlet): Promise<{ status: number; body: string } | undefined> {
   try {
     if (asked.method !== "GET" && asked.method !== "POST") throw new Refused(405, "A device reads with GET and writes with POST");
     const device = { id: asked.header(DEVICE) ?? "", owner: decodeURIComponent(asked.header(USER) ?? "") };
@@ -180,7 +180,7 @@ function ledger(root: Sql, key: object): Promise<void> {
       } catch (e) {
         // Another process made it in the same moment.
         if (await exists()) return;
-        throw Object.assign(new Error(`sync() keeps the last write taken from each device in kybersql.devices, which this client's role could not make. Run this as a role that can, and grant this one its use:\n\n${LEDGER}\n`, { cause: e }), {
+        throw Object.assign(new Error(`syncTables() keeps the last write taken from each device in kybersql.devices, which this client's role could not make. Run this as a role that can, and grant this one its use:\n\n${LEDGER}\n`, { cause: e }), {
           code: (e as { code?: string }).code,
         });
       }
@@ -250,7 +250,7 @@ const put = ([table, key, row]: string[]) => `["${table}",${JSON.stringify(key)}
 const gone = ([table, key]: string[]) => `["${table}",${JSON.stringify(key)}]`;
 
 /** Streams the tables to a device until it goes. */
-async function stream(root: Sql, user: Sql, key: object, tables: Synced, device: Device, has: string | undefined, have: string | undefined, options: SyncServeOptions, open: () => Outlet): Promise<void> {
+async function stream(root: Sql, user: Sql, key: object, tables: Synced, device: Device, has: string | undefined, have: string | undefined, options: SyncTablesOptions, open: () => Outlet): Promise<void> {
   await ledger(root, key);
   const [seq, from] = await Promise.all([register(root, device), served(user, tables)]);
   const shape = await from.shape();
@@ -400,7 +400,7 @@ const passing = (e: unknown): string | undefined => {
 };
 
 /** Runs a device's writes in order, each once, and says what became of them. */
-async function take(root: Sql, user: Sql, key: object, tables: Synced, device: Device, up: Up, options: SyncServeOptions): Promise<Answers> {
+async function take(root: Sql, user: Sql, key: object, tables: Synced, device: Device, up: Up, options: SyncTablesOptions): Promise<Answers> {
   await ledger(root, key);
   const [seen, { tables: list }] = await Promise.all([register(root, device), served(user, tables)]);
   const byId = new Map(list.map((t) => [t.id, t]));
@@ -578,7 +578,7 @@ function fetchOutlet(signal: AbortSignal): [Outlet, ReadableStream<Uint8Array>] 
   return [outlet, stream];
 }
 
-function tell(error: unknown, { onError }: SyncServeOptions): void {
+function tell(error: unknown, { onError }: SyncTablesOptions): void {
   if (onError) queueMicrotask(() => onError(error));
   else process.emitWarning(`A device's sync ended: ${error instanceof Error ? error.message : String(error)}`, "KyberWarning");
 }
