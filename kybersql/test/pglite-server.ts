@@ -7,9 +7,9 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, before, test } from "node:test";
 import { postgres, type Sql } from "../src/index.ts";
-import type { Options, Sql as DeviceSql } from "../src/pglite.ts";
-import { postgres as device } from "../src/pglite.ts";
-import { sync, type SyncServeOptions } from "../src/sync.ts";
+import type { Options, Sql as DeviceSql } from "../src/pglite/index.ts";
+import { postgres as device } from "../src/pglite/index.ts";
+import { sync, type SyncServeOptions } from "../src/pglite/server.ts";
 import { dropWithWorker, liveSkip, sleep } from "./helpers.ts";
 import { Postgres } from "./reference/index.ts";
 

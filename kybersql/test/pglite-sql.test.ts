@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import pg from "postgres";
 import { postgres } from "../src/index.ts";
-import { Builder, build, Identifier, isTemplate, Join, JOIN, Parameter, parseArray, reader, serialize, elementOf } from "../src/pglite-sql.ts";
+import { Builder, build, Identifier, isTemplate, Join, JOIN, Parameter, parseArray, reader, serialize, elementOf } from "../src/pglite/sql.ts";
 
 const theirs: any = pg("postgres://nobody@127.0.0.1:1/none");
 const query = (strings: readonly string[], args: unknown[]) => ({

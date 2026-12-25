@@ -48,12 +48,12 @@
       "default": "./dist/react.js"
     },
     "./pglite": {
-      "types": "./dist/pglite.d.ts",
-      "default": "./dist/pglite.js"
+      "types": "./dist/pglite/index.d.ts",
+      "default": "./dist/pglite/index.js"
     },
     "./pglite/server": {
-      "types": "./dist/sync.d.ts",
-      "default": "./dist/sync.js"
+      "types": "./dist/pglite/server.d.ts",
+      "default": "./dist/pglite/server.js"
     },
     "./package.json": "./package.json"
   },

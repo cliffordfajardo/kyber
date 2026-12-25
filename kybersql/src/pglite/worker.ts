@@ -1,8 +1,8 @@
-// The worker of the tab that was elected to run the device's Postgres (pglite-tabs.ts).
+// The worker of the tab that was elected to run the device's Postgres (tabs.ts).
 import type { Extension } from "@electric-sql/pglite";
-import { Engine, type EngineEvent } from "./pglite-engine.ts";
-import { deferred } from "./pglite-sql.ts";
-import { type Call, type FromTab, type FromWorker, lockOf, type Message, type Reply, type Started, wired } from "./pglite-tabs.ts";
+import { Engine, type EngineEvent } from "./engine.ts";
+import { deferred } from "./sql.ts";
+import { type Call, type FromTab, type FromWorker, lockOf, type Message, type Reply, type Started, wired } from "./tabs.ts";
 
 const page = globalThis as unknown as { onmessage: ((e: Message<FromTab>) => void) | null; postMessage(message: FromWorker): void };
 const asked = new Map<number, { resolve(values: Record<string, string>): void; reject(e: Error): void }>();

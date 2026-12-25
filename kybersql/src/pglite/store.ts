@@ -6,7 +6,7 @@
 // the server says anything, `restore()` puts the base back, the server's changes go in, and `replay()`
 // takes a new base and makes the outbox's writes over it again. All of that is one transaction, so
 // nobody reads a state in between.
-import { type ColumnShape, type Shape, type TableShape } from "./sync-wire.ts";
+import { type ColumnShape, type Shape, type TableShape } from "./wire.ts";
 
 export const quote = (name: string) => `"${name.replaceAll('"', '""')}"`;
 export const literal = (text: string) => `'${text.replaceAll("'", "''")}'`;

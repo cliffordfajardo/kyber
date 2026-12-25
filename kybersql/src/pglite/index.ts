@@ -5,20 +5,20 @@
 //   await sql`insert into todos ${sql({ title })}`;
 //   await sql`select * from todos order by created_at`.watch({ key: (t) => t.id, onValue: render });
 //
-// Every statement runs here, on PGlite, whether or not there is a network. pglite-engine.ts keeps the rows in
-// step, pglite-tabs.ts shares one database between tabs, and pglite-sql.ts is the tag. It imports nothing of Node's.
+// Every statement runs here, on PGlite, whether or not there is a network. engine.ts keeps the rows in
+// step, tabs.ts shares one database between tabs, and sql.ts is the tag. It imports nothing of Node's.
 import type { Extension } from "@electric-sql/pglite";
 import type pg from "postgres";
 import type { Fragment, Helper, Row, RowList } from "postgres";
-import { diff } from "./diff.ts";
-import type { LiveBatch, LiveEvent, LiveQuery, LiveQueryOptions, LiveStatus, SyncOptions, WatchHandlers } from "./live.ts";
-import { Engine, type EngineEvent, type RawChange, type RawResult, type SyncStatus } from "./pglite-engine.ts";
-import { Builder, type Built, build, ConnectionError, Identifier, isTemplate, Join, JOIN, Parameter, reader, type Template } from "./pglite-sql.ts";
-import { type Host, Tabs } from "./pglite-tabs.ts";
-import type { Text } from "./sync-wire.ts";
+import { diff } from "../diff.ts";
+import type { LiveBatch, LiveEvent, LiveQuery, LiveQueryOptions, LiveStatus, SyncOptions, WatchHandlers } from "../live.ts";
+import { Engine, type EngineEvent, type RawChange, type RawResult, type SyncStatus } from "./engine.ts";
+import { Builder, type Built, build, ConnectionError, Identifier, isTemplate, Join, JOIN, Parameter, reader, type Template } from "./sql.ts";
+import { type Host, Tabs } from "./tabs.ts";
+import type { Text } from "./wire.ts";
 
-export { ConnectionError, PostgresError } from "./pglite-sql.ts";
-export type { SyncStatus } from "./pglite-engine.ts";
+export { ConnectionError, PostgresError } from "./sql.ts";
+export type { SyncStatus } from "./engine.ts";
 export type { Row, RowList } from "postgres";
 
 export interface Options {

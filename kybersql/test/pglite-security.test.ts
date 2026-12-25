@@ -1,7 +1,7 @@
 // Whose rows a device is sent, and whose it may write, through `sync()`: row-level security in both directions, and requests no device would send.
 import assert from "node:assert/strict";
-import type { RefusedWrite } from "../src/pglite.ts";
-import { sync } from "../src/sync.ts";
+import type { RefusedWrite } from "../src/pglite/index.ts";
+import { sync } from "../src/pglite/server.ts";
 import { sleep } from "./helpers.ts";
 import { list, titles, until, url, World, worldOf } from "./pglite-server.ts";
 

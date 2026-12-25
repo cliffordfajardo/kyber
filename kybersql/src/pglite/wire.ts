@@ -1,4 +1,4 @@
-// What `sync()` (sync.ts) and a device's Postgres (pglite.ts) say to each other. A GET is answered with
+// What `sync()` (server.ts) and a device's Postgres (index.ts) say to each other. A GET is answered with
 // server-sent events, `Down`; a POST carries `Up` and is answered with `Answers`. Every value of a row
 // is the text Postgres printed for it, so none passes through a JavaScript number or Date.
 

@@ -1,7 +1,7 @@
 // What a device and the server send each other through `sync()`: transactions, keys, values, schemas and vectors.
 import assert from "node:assert/strict";
 import { vector } from "@electric-sql/pglite-pgvector";
-import type { RefusedWrite } from "../src/pglite.ts";
+import type { RefusedWrite } from "../src/pglite/index.ts";
 import { list, titles, until, url, World, worldOf } from "./pglite-server.ts";
 
 const { live } = await worldOf("kyber_test_pglite_rows");

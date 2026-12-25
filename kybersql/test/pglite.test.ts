@@ -2,7 +2,7 @@
 // and devices that are PGlite in this process. Here, the network and conflicts; pglite-rows.test.ts has what is
 // sent, and pglite-security.test.ts whose.
 import assert from "node:assert/strict";
-import type { Conflict, RefusedWrite, SyncStatus } from "../src/pglite.ts";
+import type { Conflict, RefusedWrite, SyncStatus } from "../src/pglite/index.ts";
 import { sleep } from "./helpers.ts";
 import { list, titles, until, url, worldOf } from "./pglite-server.ts";
 

@@ -1,7 +1,7 @@
 // The served tables as a device is to make them, read from the server's catalog as the user.
 import { createHash } from "node:crypto";
-import type { PendingQuery, Sql } from "./compat.ts";
-import type { ColumnShape, Shape, TableShape } from "./sync-wire.ts";
+import type { PendingQuery, Sql } from "../compat.ts";
+import type { ColumnShape, Shape, TableShape } from "./wire.ts";
 
 /** Which tables a device holds: by name, or by name with the query that reads each one's rows. */
 export type Synced = readonly string[] | Record<string, PendingQuery<any>>;

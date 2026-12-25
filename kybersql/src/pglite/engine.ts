@@ -1,11 +1,11 @@
 // The one Postgres a device keeps for a user, and the loop that keeps it in step with the server. It runs in
-// the worker of whichever tab was elected (pglite-worker.ts), or in the process itself where there are no
+// the worker of whichever tab was elected (worker.ts), or in the process itself where there are no
 // tabs (Node). What every tab's `sql` sends it is an operation of `Engine.run`; what it has to say
 // goes to all of them as an `EngineEvent`.
 import type { Extension, PGlite, Results, Transaction } from "@electric-sql/pglite";
-import { type Bound, ConnectionError, deferred, elementOf, type Field, PostgresError, serialize } from "./pglite-sql.ts";
-import { deleteRows, dropOf, emptyTable, insertRows, STORE, tableOf, tablesOf } from "./pglite-store.ts";
-import { type Answers, type Change, DEVICE, type Down, type Refusal, type Shape, SHAPE, type TableId, type TableShape, type Text, type Up, USER, type Write } from "./sync-wire.ts";
+import { type Bound, ConnectionError, deferred, elementOf, type Field, PostgresError, serialize } from "./sql.ts";
+import { deleteRows, dropOf, emptyTable, insertRows, STORE, tableOf, tablesOf } from "./store.ts";
+import { type Answers, type Change, DEVICE, type Down, type Refusal, type Shape, SHAPE, type TableId, type TableShape, type Text, type Up, USER, type Write } from "./wire.ts";
 
 /**
  * `live`: the device follows the server. `connecting`: it does not for now, and tries again by itself;

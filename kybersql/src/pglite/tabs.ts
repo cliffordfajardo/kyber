@@ -1,13 +1,13 @@
 // One database for every tab. A device's Postgres is one process with one connection, and IndexedDB
 // would let two of them write over each other, so the tabs of one user elect one, whose worker runs it
-// (pglite-worker.ts), and all of them speak to that worker over a BroadcastChannel. The browser releases
+// (worker.ts), and all of them speak to that worker over a BroadcastChannel. The browser releases
 // a tab's Web Locks when it goes, however it goes: that is how the next is elected, and how the worker
 // learns that a tab has left a transaction open.
 //
 // PGlite's own PGliteWorker does as much, but passes on an error's message without its SQLSTATE.
 import type { Extension } from "@electric-sql/pglite";
-import type { EngineEvent, EngineOptions, Operations } from "./pglite-engine.ts";
-import { ConnectionError, PostgresError } from "./pglite-sql.ts";
+import type { EngineEvent, EngineOptions, Operations } from "./engine.ts";
+import { ConnectionError, PostgresError } from "./sql.ts";
 
 /** The browser's own, by what is used of them: this package is compiled without its types. */
 export interface Message<T> {
@@ -110,7 +110,7 @@ export class Tabs implements Host {
   /** Runs the database in a worker of this tab's until the client ends. */
   async #lead(start: Started): Promise<void> {
     // Written out, since bundlers look for exactly this to find the worker.
-    const worker = new Worker(new URL("./pglite-worker.js", import.meta.url), { type: "module" });
+    const worker = new Worker(new URL("./worker.js", import.meta.url), { type: "module" });
     this.#worker = worker;
     const closed = new Promise<void>((done) => (this.#closing = done));
     worker.onmessage = async ({ data }: Message<FromWorker>) => {

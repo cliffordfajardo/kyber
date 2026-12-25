@@ -3,7 +3,7 @@
 // client; IndexedDB is a directory.
 import assert from "node:assert/strict";
 import { Worker as Thread } from "node:worker_threads";
-import type { Sql } from "../src/pglite.ts";
+import type { Sql } from "../src/pglite/index.ts";
 import { sleep } from "./helpers.ts";
 import { list, titles, until, type World, worldOf } from "./pglite-server.ts";
 

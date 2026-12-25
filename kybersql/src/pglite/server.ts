@@ -12,15 +12,15 @@
 // so a write sent twice is seen. The stream watches that row too: when it moves, `live.sync()` says every
 // change the write made has been sent, and the device is told it can let its own copy of the write go.
 import { createHash } from "node:crypto";
-import { type AdaptedQuery, intern } from "./adapted.ts";
-import type { ServeClient } from "./asked.ts";
-import { madeFrom, type Sql, type TransactionSql } from "./compat.ts";
-import { type Deadline, type LiveBatch, type LiveQuery, type RowEvent, tap } from "./live.ts";
-import type { NodeResponse } from "./serve.ts";
-import { quote, type Served, served, type ServedTable, type Synced } from "./sync-shape.ts";
-import { type Answer, type Answers, type Change, DEVICE, type Down, type Refusal, SHAPE, type Text, type Up, USER, type Write } from "./sync-wire.ts";
+import { type AdaptedQuery, intern } from "../adapted.ts";
+import type { ServeClient } from "../asked.ts";
+import { madeFrom, type Sql, type TransactionSql } from "../compat.ts";
+import { type Deadline, type LiveBatch, type LiveQuery, type RowEvent, tap } from "../live.ts";
+import type { NodeResponse } from "../serve.ts";
+import { quote, type Served, served, type ServedTable, type Synced } from "./shape.ts";
+import { type Answer, type Answers, type Change, DEVICE, type Down, type Refusal, SHAPE, type Text, type Up, USER, type Write } from "./wire.ts";
 
-export type { Synced } from "./sync-shape.ts";
+export type { Synced } from "./shape.ts";
 
 export interface SyncServeOptions {
   /**
