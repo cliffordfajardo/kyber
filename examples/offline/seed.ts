@@ -1,6 +1,6 @@
 // Tasks to search. Run again, it adds only those that are missing.
 import { postgres } from "kybersql";
-import { embed } from "./embed.ts";
+import { embed } from "./src/embed.ts";
 
 const url = process.env.DATABASE_URL;
 if (!url) throw new Error("Set DATABASE_URL to the database that setup.sql was loaded into");

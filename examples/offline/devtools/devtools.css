@@ -1,0 +1,18 @@
+.kd { color: light-dark(#1f2937, #d1d5db); font: 12px/1.5 ui-monospace, monospace; padding: 12px; height: 100%; box-sizing: border-box; overflow: auto; }
+.kd nav, .kd aside { display: flex; gap: 6px; align-items: center; }
+.kd nav { margin-bottom: 10px; }
+.kd aside { flex-direction: column; align-items: stretch; }
+.kd button { font: inherit; color: inherit; text-align: left; background: none; border: 1px solid light-dark(#d1d5db, #374151); border-radius: 4px; padding: 2px 8px; cursor: pointer; }
+.kd button[aria-pressed="true"] { background: light-dark(#1f2937, #4b5563); color: #fff; }
+.kd .own:not([aria-pressed="true"]) { color: light-dark(#6b7280, #9ca3af); }
+.kd p { margin: 0 0 8px; }
+.kd table { border-collapse: collapse; }
+.kd th, .kd td { text-align: left; vertical-align: top; padding: 3px 12px 3px 0; border-bottom: 1px solid light-dark(#e5e7eb, #1f2937); white-space: nowrap; max-width: 24ch; overflow: hidden; text-overflow: ellipsis; }
+.kd th { color: light-dark(#6b7280, #9ca3af); font-weight: 500; }
+.kd .values { max-width: 60ch; }
+.kd .values div { overflow: hidden; text-overflow: ellipsis; }
+.kd ins, .kd .insert, .kd .live { color: light-dark(#15803d, #4ade80); text-decoration: none; }
+.kd del, .kd .delete { color: light-dark(#b91c1c, #f87171); }
+.kd .update, .kd .off { color: light-dark(#b45309, #fbbf24); }
+.kd .database { display: flex; gap: 16px; }
+.kd .database > div { min-width: 0; overflow: auto; }

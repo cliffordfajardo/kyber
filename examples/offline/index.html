@@ -5,39 +5,9 @@
   <meta name="viewport" content="width=device-width, initial-scale=1" />
   <title>Kyber Offline Tasks</title>
   <link rel="icon" href="data:," />
-  <link rel="stylesheet" href="./style.css" />
 </head>
 <body>
-  <h1>Tasks</h1>
-  <p>Each side is a Postgres in this browser. Turn one side's network off, change things on both, and turn it back on.</p>
-  <main></main>
-
-  <template id="pane">
-    <section>
-      <header>
-        <h2 data-name></h2>
-        <span data-status role="status">Opening</span>
-        <label class="switch"><input type="checkbox" data-network checked /> Network</label>
-      </header>
-      <form data-add>
-        <input name="title_" aria-label="New task" placeholder="New task" autocomplete="off" />
-        <label><input type="checkbox" name="private_" /> Private</label>
-        <button>Add</button>
-      </form>
-      <input data-near type="search" aria-label="Find similar" placeholder="Find by meaning, with pgvector: try “vacation”" autocomplete="off" />
-      <ul data-tasks></ul>
-      <p data-empty>No tasks yet.</p>
-      <div data-notes role="log"></div>
-      <template>
-        <li>
-          <input type="checkbox" aria-label="Done" />
-          <input aria-label="Title" autocomplete="off" />
-          <small></small>
-          <button aria-label="Delete">×</button>
-        </li>
-      </template>
-    </section>
-  </template>
-  <script type="module" src="./main.ts"></script>
+  <div id="root"></div>
+  <script type="module" src="/src/main.tsx"></script>
 </body>
 </html>

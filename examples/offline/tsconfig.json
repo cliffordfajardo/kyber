@@ -2,6 +2,7 @@
   "compilerOptions": {
     "target": "esnext",
     "module": "nodenext",
+    "jsx": "react-jsx",
     "lib": ["esnext", "esnext.disposable", "dom", "dom.iterable"],
     "types": ["node", "vite/client"],
     "strict": true,
@@ -9,5 +10,5 @@
     "skipLibCheck": true,
     "allowImportingTsExtensions": true
   },
-  "include": ["*.ts"]
+  "include": ["*.ts", "src", "devtools"]
 }
