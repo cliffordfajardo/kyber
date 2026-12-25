@@ -24,7 +24,7 @@ export type { Synced } from "./shape.ts";
 
 export interface SyncTablesOptions {
   /**
-   * Whose rows these are: the id the browser names in `postgres(url, { user })`. A device that holds
+   * Whose rows these are: the id the browser names in `postgres(url, { pglite: { user } })`. A device that holds
    * another user's is turned away, so what one user wrote offline never goes out as the next one.
    */
   user?: string;

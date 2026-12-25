@@ -1,7 +1,7 @@
 // `kybersql/pglite`: the same `sql`, on a Postgres in the browser that works offline and keeps itself in step
 // with yours, through a route of your server that `syncTables()` from `kybersql/pglite/server` answers.
 //
-//   const sql = postgres("/api/sync", { user: session.userId });
+//   const sql = postgres("/api/sync", { pglite: { user: session.userId } });
 //   await sql`insert into todos ${sql({ title })}`;
 //   await sql`select * from todos order by created_at`.watch({ key: (t) => t.id, onValue: render });
 //
@@ -21,7 +21,8 @@ export { ConnectionError, PostgresError } from "./sql.ts";
 export type { SyncStatus } from "./engine.ts";
 export type { Row, RowList } from "postgres";
 
-export interface Options {
+/** What the Postgres on the device needs, and one of a server's does not: every option here is new, whatever postgres.js calls by the same name. */
+export interface PgliteOptions {
   /**
    * Whose rows these are: the same id the server gives `syncTables()`. Each user of a browser has a database of
    * their own there, and one user's unsent writes wait for that user.
@@ -35,8 +36,8 @@ export interface Options {
   credentials?: "include" | "same-origin" | "omit";
   /** Where PGlite keeps the database: IndexedDB under a name of the URL's and the user's in a browser, memory elsewhere. A path keeps it on disk in Node. */
   dataDir?: string;
-  /** How long a query waits, in seconds, on a device that has never been synced, before it rejects: 30 by default. Once it has been, none waits for the network. */
-  connect_timeout?: number;
+  /** How long a query waits, in milliseconds, on a device that has never been synced, before it rejects: 30 seconds by default. Once it has been, none waits for the network. */
+  initialSyncTimeout?: number;
   /** Called with each change of `sql.status`. */
   onStatus?: (status: SyncStatus) => void;
   /**
@@ -47,6 +48,22 @@ export interface Options {
   onRefused?: (refused: RefusedWrite) => void;
   /** Called where a write of this device's went over a change someone else had made to the same column of the same row. */
   onConflict?: (conflict: Conflict) => void;
+}
+
+/** Outside `pglite`, an option means what it means to postgres.js. This client takes none of those yet. */
+export interface Options {
+  pglite?: PgliteOptions;
+}
+
+const PGLITE: Record<keyof PgliteOptions, true> = { user: true, extensions: true, headers: true, credentials: true, dataDir: true, initialSyncTimeout: true, onStatus: true, onRefused: true, onConflict: true };
+
+/** An option ignored is worst where it is `user`: two people of one browser would share a database. */
+function known({ pglite = {}, ...others }: Options): PgliteOptions {
+  const [other] = Object.keys(others);
+  if (other !== undefined) throw new TypeError(`Unknown option "${other}". ${Object.hasOwn(PGLITE, other) ? `Did you mean pglite.${other}?` : "postgres() from kybersql/pglite takes its options in { pglite: { … } }"}`);
+  const wrong = Object.keys(pglite).find((name) => !Object.hasOwn(PGLITE, name));
+  if (wrong !== undefined) throw new TypeError(`Unknown option "pglite.${wrong}". There are ${Object.keys(PGLITE).join(", ")}`);
+  return pglite;
 }
 
 /** What one transaction did to one row: the values it wrote, and for an update or a delete, those it wrote over. */
@@ -154,7 +171,7 @@ export interface Sql extends Tag, AsyncDisposable {
  * at once: the first query on a new device waits for its tables, and every other runs on what is here.
  */
 export function postgres(url: string, options: Options = {}): Sql {
-  const { user = "", extensions = {}, headers, credentials, connect_timeout = 30, onStatus, onRefused, onConflict } = options;
+  const { user = "", extensions = {}, headers, credentials, dataDir, initialSyncTimeout = 30_000, onStatus, onRefused, onConflict } = known(options);
   if (typeof url !== "string" || !url || /^postgres(ql)?:/.test(url)) throw new TypeError("postgres() from kybersql/pglite takes the URL of a route that syncTables() answers");
   const { location, navigator } = globalThis as { location?: { href: string }; navigator?: { locks?: unknown } };
   const route = location ? new URL(url, location.href).href : url;
@@ -179,7 +196,7 @@ export function postgres(url: string, options: Options = {}): Sql {
       if (onConflict) void (async () => onConflict({ table, key: values(key), columns: Object.fromEntries(Object.entries(columns).map(([n, { mine, theirs }]) => [n, { mine: value(mine), theirs: value(theirs) }])) }))();
       else if (!warned) {
         warned = true;
-        console.warn(`A write to ${table} replaced what someone else had written to ${Object.keys(columns).join(", ")} meanwhile. postgres(url, { onConflict }) hears of each; this is said once.`);
+        console.warn(`A write to ${table} replaced what someone else had written to ${Object.keys(columns).join(", ")} meanwhile. postgres(url, { pglite: { onConflict } }) hears of each; this is said once.`);
       }
     } else if (e.event === "refused") {
       const { seq, refusal, changes } = e.refused;
@@ -192,11 +209,11 @@ export function postgres(url: string, options: Options = {}): Sql {
           await host.call("heard", { seq }).catch(() => {});
         })();
       else
-        console.warn(`The server refused a write to ${[...new Set(changes.map((c) => c.table))].join(", ")}, which has been undone here: ${refusal.message} (${refusal.code}). postgres(url, { onRefused }) hears of these, and until it does the device keeps them.`);
+        console.warn(`The server refused a write to ${[...new Set(changes.map((c) => c.table))].join(", ")}, which has been undone here: ${refusal.message} (${refusal.code}). postgres(url, { pglite: { onRefused } }) hears of these, and until it does the device keeps them.`);
     } else if (!forgetting) void end();
   };
 
-  const common = { url: route, user, credentials, connect_timeout, headers: async () => (typeof headers === "function" ? headers() : (headers ?? {})) };
+  const common = { url: route, user, credentials, initialSyncTimeout, headers: async () => (typeof headers === "function" ? headers() : (headers ?? {})) };
   const tabbed = location !== undefined && "Worker" in globalThis && typeof BroadcastChannel !== "undefined";
   if (tabbed && !navigator?.locks) throw new Error("kybersql/pglite needs a secure context, https or localhost: a browser gives Web Locks, which let one tab run the database, to nothing else");
   const { host: at, pathname } = new URL(route, "http://nowhere");
@@ -204,8 +221,8 @@ export function postgres(url: string, options: Options = {}): Sql {
   const host: Host = nowhere
     ? { call: async () => Promise.reject(new TypeError(`Outside a browser, the route's URL is a whole one: ${route} is a path`)), close: async () => {} }
     : tabbed
-    ? new Tabs({ ...common, name, extensions, dataDir: options.dataDir ?? `idb://kybersql-${encodeURIComponent(name)}` }, hear)
-    : inProcess(new Engine({ ...common, extensions, dataDir: options.dataDir }, hear));
+    ? new Tabs({ ...common, name, extensions, dataDir: dataDir ?? `idb://kybersql-${encodeURIComponent(name)}` }, hear)
+    : inProcess(new Engine({ ...common, extensions, dataDir }, hear));
 
   let ending: Promise<void> | undefined;
   const end = () =>

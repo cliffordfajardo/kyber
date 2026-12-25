@@ -7,7 +7,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, before, test } from "node:test";
 import { postgres, type Sql } from "../src/index.ts";
-import type { Options, Sql as DeviceSql } from "../src/pglite/index.ts";
+import type { PgliteOptions, Sql as DeviceSql } from "../src/pglite/index.ts";
 import { postgres as device } from "../src/pglite/index.ts";
 import { syncTables, type SyncTablesOptions } from "../src/pglite/server.ts";
 import { dropWithWorker, liveSkip, sleep } from "./helpers.ts";
@@ -95,8 +95,8 @@ export class World {
     return this.sql.as({ role: "kyber_test_pglite_user", settings: { "app.user_id": user } });
   }
 
-  device(user: string, options: Options = {}): DeviceSql {
-    const sql = device(this.url, { user, headers: { authorization: user }, ...options });
+  device(user: string, options: PgliteOptions = {}): DeviceSql {
+    const sql = device(this.url, { pglite: { user, headers: { authorization: user }, ...options } });
     this.#devices.push(sql);
     return sql;
   }

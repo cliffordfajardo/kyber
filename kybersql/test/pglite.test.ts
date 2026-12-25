@@ -49,7 +49,7 @@ live("a device closed and opened again with no network has its rows and its unse
 
 live("a device that has never been synced says so, once it has waited", async (w) => {
   w.offline();
-  await assert.rejects(async () => await w.device("ada", { connect_timeout: 0.3 })`select 1`, { name: "ConnectionError", code: "CONNECT_TIMEOUT" });
+  await assert.rejects(async () => await w.device("ada", { initialSyncTimeout: 300 })`select 1`, { name: "ConnectionError", code: "CONNECT_TIMEOUT" });
 });
 
 live("a write whose answer was lost is made once", async (w) => {
@@ -230,7 +230,7 @@ live("forget() keeps what is unsent unless it is forced to lose it, then leaves 
   await ada.forget({ force: true });
   assert.equal(ada.status.status, "closed");
   await assert.rejects(async () => await ada`select 1`, { name: "ConnectionError" });
-  const again = w.device("ada", { dataDir, connect_timeout: 0.3 });
+  const again = w.device("ada", { dataDir, initialSyncTimeout: 300 });
   await assert.rejects(async () => await again`select from lists`, { code: "CONNECT_TIMEOUT" });
 });
 

@@ -70,8 +70,8 @@ export interface EngineOptions {
   dataDir: string | undefined;
   extensions: Record<string, Extension>;
   credentials: "include" | "same-origin" | "omit" | undefined;
-  /** How long a query waits, in seconds, on a device that has never been synced. */
-  connect_timeout: number;
+  /** How long a query waits, in milliseconds, on a device that has never been synced. */
+  initialSyncTimeout: number;
   headers(): Promise<Record<string, string>>;
 }
 
@@ -213,14 +213,14 @@ export class Engine {
 
   /** Waits for the tables, on a device that has none yet. */
   async #tables(): Promise<void> {
-    const { connect_timeout: seconds } = this.#options;
+    const { initialSyncTimeout } = this.#options;
     let timer: ReturnType<typeof setTimeout> | undefined;
     const late = new Promise<never>((_, reject) => {
       if (this.#shape && this.#tag !== undefined) return;
       timer = setTimeout(() => {
         const { error } = this.#status;
-        reject(new ConnectionError("CONNECT_TIMEOUT", `This device has never been synced, and could not reach ${this.#options.url} in ${seconds} s${error ? `: ${error.message}` : ""}`, error));
-      }, seconds * 1000);
+        reject(new ConnectionError("CONNECT_TIMEOUT", `This device has never been synced, and could not reach ${this.#options.url} in ${initialSyncTimeout / 1000} s${error ? `: ${error.message}` : ""}`, error));
+      }, initialSyncTimeout);
     });
     try {
       await Promise.race([this.#ready.promise, late]);
@@ -572,7 +572,7 @@ export class Engine {
   #unmakeable(e: unknown): Error {
     const missing = /extension "([^"]+)" is not available/.exec((e as Error).message)?.[1];
     const error = translated(e) as PostgresError;
-    if (missing) error.message = `The server's tables use the extension ${missing}, which this device has not been given: postgres(url, { extensions: { ${missing} } }), with PGlite's build of it`;
+    if (missing) error.message = `The server's tables use the extension ${missing}, which this device has not been given: postgres(url, { pglite: { extensions: { ${missing} } } }), with PGlite's build of it`;
     return error;
   }
 

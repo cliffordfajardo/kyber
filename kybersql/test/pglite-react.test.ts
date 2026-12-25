@@ -117,7 +117,7 @@ live("what fails is said, a value that is undefined too, and a new reader tries 
 live("a device with no tables yet shows why, and its rows once there is a network", async (w) => {
   w.offline();
   await w.sql`insert into lists (owner, title) values ('ada', 'first')`;
-  const ada = w.device("ada", { connect_timeout: 0.2 });
+  const ada = w.device("ada", { initialSyncTimeout: 200 });
   const { render, shows, unmount } = page(() => show(useLive(ada<Row[]>`select title from lists`)));
   await render({});
   await shows("connecting:");
@@ -129,7 +129,7 @@ live("a device with no tables yet shows why, and its rows once there is a networ
 
 live("a page rendered on a server makes its client there, and waits for nothing", async () => {
   const problems = mock.method(console, "error", () => {});
-  const sql = postgres("/api/sync", { user: "ada" });
+  const sql = postgres("/api/sync", { pglite: { user: "ada" } });
   assert.equal(renderToString(createElement(() => show(useLive(sql<Row[]>`select title from lists`)))), "connecting:");
   await assert.rejects(sql`select 1`.execute(), { name: "TypeError", message: /a whole one/ });
   await sql.end();

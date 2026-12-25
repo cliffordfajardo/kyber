@@ -34,12 +34,14 @@ function Person({ user }: { user: string }) {
   useEffect(() => {
     const say = (note: string) => setNotes((notes) => [note, ...notes].slice(0, 3));
     const sql = postgres("/sync", {
-      user,
-      headers: { "x-user": user },
-      extensions: { vector },
-      onStatus: setStatus,
-      onRefused: ({ message, writes }) => say(`Undone: ${writes.map((w) => `${w.kind} “${w.previous?.title ?? w.values?.title}”`).join(", ")}. ${message}.`),
-      onConflict: ({ columns: { title } }) => title && say(`Your “${title.mine}” replaced “${title.theirs}”, written while you were away.`),
+      pglite: {
+        user,
+        headers: { "x-user": user },
+        extensions: { vector },
+        onStatus: setStatus,
+        onRefused: ({ message, writes }) => say(`Undone: ${writes.map((w) => `${w.kind} “${w.previous?.title ?? w.values?.title}”`).join(", ")}. ${message}.`),
+        onConflict: ({ columns: { title } }) => title && say(`Your “${title.mine}” replaced “${title.theirs}”, written while you were away.`),
+      },
     });
     setSql(() => sql); // `sql` is a function, which setState would call
     return () => void sql.end();

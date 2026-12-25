@@ -1,8 +1,8 @@
 // Where code written for `kybersql` runs on a device: each of these does there what it does on a server, or says why not.
 import assert from "node:assert/strict";
-import { after, mock } from "node:test";
+import { after, mock, test } from "node:test";
 import type { Sql as ServerSql } from "../src/index.ts";
-import type { RefusedWrite, Sql } from "../src/pglite/index.ts";
+import { postgres, type RefusedWrite, type Sql } from "../src/pglite/index.ts";
 import { sleep } from "./helpers.ts";
 import { list, titles, until, type World, worldOf } from "./pglite-server.ts";
 
@@ -160,4 +160,13 @@ live("a statement on the outer sql that a transaction waits for is warned of", a
     await until("it is said", () => warnings(/use the sql it gives you/) === 1);
   });
   assert.deepEqual([...((await outer) as any)], [{ n: 1 }]);
+});
+
+test("an option outside pglite, or one there is not, throws before a database is opened", () => {
+  const make = (options: object) => () => postgres("https://app.example/sync", options);
+  assert.throws(make({ user: "ada" }), { name: "TypeError", message: /Unknown option "user"\. Did you mean pglite\.user\?/ });
+  assert.throws(make({ transform: postgres }), { name: "TypeError", message: /Unknown option "transform"/ });
+  assert.throws(make({ pglite: { connect_timeout: 10 } }), { name: "TypeError", message: /Unknown option "pglite\.connect_timeout".*initialSyncTimeout/ });
+  // @ts-expect-error postgres.js's `user` is a database role
+  assert.throws(() => postgres("https://app.example/sync", { user: "ada" }));
 });
