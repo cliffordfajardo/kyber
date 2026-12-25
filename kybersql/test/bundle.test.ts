@@ -24,7 +24,7 @@ function reaches(file: string, seen = new Set<string>()): Set<string> {
 test("nothing of the driver's imports serve.ts or generator.ts, so an app that serves no query does not bundle it", () => {
   assert.equal(JSON.parse(readFileSync(new URL("../package.json", src), "utf8")).sideEffects, false);
   for (const entry of ["compat.ts", "drizzle.ts", "kysely.ts", "effect.ts"])
-    for (const module of ["serve.ts", "generator.ts", "asked.ts"]) assert.ok(!reaches(entry).has(module), `${entry} reaches ${module}`);
+    for (const module of ["serve.ts", "generator.ts", "asked.ts", "sync.ts"]) assert.ok(!reaches(entry).has(module), `${entry} reaches ${module}`);
   assert.ok(!reaches("generator.ts").has("serve.ts"), "generator() brings what writes to a connection");
   assert.ok(reaches("compat.ts").has("live.ts"), "the imports were followed");
 });
@@ -34,7 +34,16 @@ test("a browser loads the client and what it is sent, and React where it asked f
   assert.deepEqual([...reaches("react.ts")].sort(), ["react", "source.ts", "wire.ts"]);
 });
 
+test("a device's Postgres brings nothing of the driver's or of Node's, and PGlite only in the module that runs it", () => {
+  for (const entry of ["pglite.ts", "pglite-worker.ts"]) {
+    const outside = [...reaches(entry)].filter((m) => !m.endsWith(".ts"));
+    assert.deepEqual(outside.filter((m) => !m.startsWith("@electric-sql/pglite")), [], entry);
+    for (const module of ["client.ts", "compat.ts", "live.ts", "sync.ts"]) assert.ok(!reaches(entry).has(module), `${entry} reaches ${module}`);
+  }
+});
+
 test("what an app may import of each is what its docs name", async () => {
   assert.deepEqual(Object.keys(await import("../src/browser.ts")).sort(), ["ServedError", "live"]);
   assert.deepEqual(Object.keys(await import("../src/react.ts")).sort(), ["ServedError", "useLive"]);
+  assert.deepEqual(Object.keys(await import("../src/pglite.ts")).sort(), ["ConnectionError", "PostgresError", "default", "postgres"]);
 });
