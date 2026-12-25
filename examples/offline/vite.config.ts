@@ -18,5 +18,7 @@ export default defineConfig({
   build: { target: "esnext" },
   // kybersql/pglite runs Postgres in a module worker, and PGlite finds its files beside its own.
   worker: { format: "es" },
+  // Here kybersql is a folder of this repository with a React of its own. The page has one.
+  resolve: { dedupe: ["react", "react-dom"] },
   optimizeDeps: { exclude: ["kybersql", "@electric-sql/pglite", "@electric-sql/pglite-pgvector"] },
 });

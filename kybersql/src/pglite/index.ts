@@ -13,7 +13,7 @@ import type { Fragment, Helper, Row, RowList } from "postgres";
 import { diff } from "../diff.ts";
 import type { LiveBatch, LiveEvent, LiveQuery, LiveQueryOptions, LiveStatus, SyncOptions, WatchHandlers } from "../live.ts";
 import { Engine, type EngineEvent, type RawChange, type RawResult, type SyncStatus } from "./engine.ts";
-import { Builder, type Built, build, ConnectionError, Identifier, isTemplate, Join, JOIN, Parameter, reader, type Template } from "./sql.ts";
+import { asked, Builder, type Built, build, ConnectionError, Identifier, isTemplate, Join, JOIN, Parameter, reader, type Template } from "./sql.ts";
 import { type Host, Tabs } from "./tabs.ts";
 import type { Text } from "./wire.ts";
 
@@ -158,7 +158,8 @@ export function postgres(url: string, options: Options = {}): Sql {
   if (typeof url !== "string" || !url || /^postgres(ql)?:/.test(url)) throw new TypeError("postgres() from kybersql/pglite takes the URL of a route that syncTables() answers");
   const { location, navigator } = globalThis as { location?: { href: string }; navigator?: { locks?: unknown } };
   const route = location ? new URL(url, location.href).href : url;
-  if (!location && !/^https?:/.test(route)) throw new TypeError("Outside a browser, the route's URL is a whole one");
+  // A page rendered on a server makes its client there too, and asks nothing of it.
+  const nowhere = !location && !/^https?:/.test(route);
 
   const watches = new Set<Watch<any>>();
   let status: SyncStatus = { status: "connecting", unsent: 0, error: undefined };
@@ -198,8 +199,11 @@ export function postgres(url: string, options: Options = {}): Sql {
   const common = { url: route, user, credentials, connect_timeout, headers: async () => (typeof headers === "function" ? headers() : (headers ?? {})) };
   const tabbed = location !== undefined && "Worker" in globalThis && typeof BroadcastChannel !== "undefined";
   if (tabbed && !navigator?.locks) throw new Error("kybersql/pglite needs a secure context, https or localhost: a browser gives Web Locks, which let one tab run the database, to nothing else");
-  const name = `${new URL(route).host}${new URL(route).pathname}:${user}`;
-  const host: Host = tabbed
+  const { host: at, pathname } = new URL(route, "http://nowhere");
+  const name = `${at}${pathname}:${user}`;
+  const host: Host = nowhere
+    ? { call: async () => Promise.reject(new TypeError(`Outside a browser, the route's URL is a whole one: ${route} is a path`)), close: async () => {} }
+    : tabbed
     ? new Tabs({ ...common, name, extensions, dataDir: options.dataDir ?? `idb://kybersql-${encodeURIComponent(name)}` }, hear)
     : inProcess(new Engine({ ...common, extensions, dataDir: options.dataDir }, hear));
 
@@ -440,6 +444,18 @@ class Query extends Promise<any> implements Template {
     return new Query(JOIN, [new Join(this, [...items].filter((x) => x !== false && x !== null && x !== undefined))], true, this.#run, this.#open);
   }
 
+  [asked](): { client: OpenWatch | undefined; key: string } {
+    let key: string;
+    try {
+      // What JSON has no word for is told apart all the same.
+      key = JSON.stringify(build(this), (_, v) => (typeof v === "bigint" || (typeof v === "number" && !Number.isFinite(v)) ? `${typeof v} ${v}` : v));
+    } catch (e) {
+      // A query that cannot be built says so where it is run.
+      key = String(e);
+    }
+    return { client: this.#open, key };
+  }
+
   /** Whether `open` is what makes it live: a transaction's query has nothing that does. */
   isOf(open: OpenWatch): boolean {
     return !this.#open || this.#open === open;
@@ -489,7 +505,9 @@ class Watch<R> {
     const { signal } = this.#options;
     try {
       signal?.throwIfAborted();
-      this.#apply(await this.#run());
+      const raw = await this.#run();
+      signal?.throwIfAborted();
+      this.#apply(raw);
     } catch (e) {
       this.#leave();
       throw e;

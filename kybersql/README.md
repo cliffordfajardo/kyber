@@ -347,6 +347,14 @@ await sql`insert into todos ${sql({ list_id, title })}`;              // on the 
 await using todos = await sql`select * from todos order by created_at`.watch({ key: (t) => t.id, onValue: render });
 ```
 
+In React, `useLive()` from `kybersql/pglite/react` takes the query where `kybersql/react`'s takes a URL, and returns the same `{ data, status, error }`. It needs no dependency list, and components that read one query share it:
+
+```tsx
+import { useLive } from "kybersql/pglite/react";
+
+const { data: todos, error } = useLive(sql<Todo[]>`select * from todos where list_id = ${id}`);
+```
+
 - **Tables:** The device makes its tables from the server's catalog. Each served table needs a primary key and row-level security that applies to the user's role. Instead of names, an object of queries serves part of each table: ``{ todos: user`select id, title from todos where not archived` }``. Together they are one live query, within its limits (100,000 rows and 8 MB by default).
 - **Writes:** Each transaction on the device is one on the server, run as the user and made once however often it is sent. If the server refuses it, the device undoes it and calls `onRefused`, keeping it until that handler has heard.
 - **Conflicts:** An update sends only the columns it changed. For the same column, the last to arrive wins, and `onConflict` tells its writer what it replaced. `syncTables(…, { conflict: "refuse" })` refuses it instead.

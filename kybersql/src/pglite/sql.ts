@@ -66,6 +66,8 @@ export interface Template {
 }
 
 export const isTemplate = Symbol("template");
+/** What tells one query from another: the client that made it, and its text and values. react.ts asks. */
+export const asked = Symbol("asked");
 const template = (x: unknown): x is Template => typeof x === "object" && x !== null && (x as Partial<Template>)[isTemplate] === true;
 
 class NotTagged {

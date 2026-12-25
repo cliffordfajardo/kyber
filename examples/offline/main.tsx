@@ -1,9 +1,9 @@
 import { vector } from "@electric-sql/pglite-pgvector";
 import { postgres, type Sql, type SyncStatus } from "kybersql/pglite";
+import { useLive } from "kybersql/pglite/react";
 import { useEffect, useRef, useState } from "react";
 import { createRoot } from "react-dom/client";
 import { embed } from "./embed.ts";
-import { useQuery } from "./useQuery.ts";
 
 interface Task {
   id: string;
@@ -61,17 +61,18 @@ function Person({ user }: { user: string }) {
 }
 
 function Tasks({ sql, near }: { sql: Sql; near: string }) {
-  const { data: tasks, error, isLoading } = useQuery(
-    () => sql<Task[]>`
-      select id, owner, title, done, shared from tasks
-      ${near ? sql`order by embedding <-> ${embed(near)}, id limit 5` : sql`order by created_at, id`}
-    `,
-    [sql, near],
-  );
+  const { data, error } = useLive(sql<Task[]>`
+    select id, owner, title, done, shared from tasks
+    ${near ? sql`order by embedding <-> ${embed(near)}, id limit 5` : sql`order by created_at, id`}
+  `);
+  // Each search is a query of its own: the last one's rows stay up until its first result.
+  const last = useRef(data);
+  if (data) last.current = data;
+  const tasks = last.current;
 
   if (error) return <p>{String(error)}</p>;
-  if (isLoading) return <p className="soft">Loading…</p>;
-  if (!tasks?.length) return <p className="soft">No tasks yet.</p>;
+  if (!tasks) return <p className="soft">Loading…</p>;
+  if (!tasks.length) return <p className="soft">No tasks yet.</p>;
   return <ul>{tasks.map((task) => <TaskRow key={task.id} sql={sql} task={task} />)}</ul>;
 }
 

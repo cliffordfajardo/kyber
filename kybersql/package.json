@@ -51,6 +51,10 @@
       "types": "./dist/pglite/index.d.ts",
       "default": "./dist/pglite/index.js"
     },
+    "./pglite/react": {
+      "types": "./dist/pglite/react.d.ts",
+      "default": "./dist/pglite/react.js"
+    },
     "./pglite/server": {
       "types": "./dist/pglite/server.d.ts",
       "default": "./dist/pglite/server.js"

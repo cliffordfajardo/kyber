@@ -36,9 +36,9 @@ test("a browser loads the client and what it is sent, and React where it asked f
 });
 
 test("a device's Postgres brings nothing of the driver's or of Node's, and PGlite only in the module that runs it", () => {
-  for (const entry of ["pglite/index.ts", "pglite/worker.ts"]) {
+  for (const entry of ["pglite/index.ts", "pglite/react.ts", "pglite/worker.ts"]) {
     const outside = [...reaches(entry)].filter((m) => !m.endsWith(".ts"));
-    assert.deepEqual(outside.filter((m) => !m.startsWith("@electric-sql/pglite")), [], entry);
+    assert.deepEqual(outside.filter((m) => !m.startsWith("@electric-sql/pglite")), entry === "pglite/react.ts" ? ["react"] : [], entry);
     for (const module of ["client.ts", "compat.ts", "live.ts", "pglite/server.ts"]) assert.ok(!reaches(entry).has(module), `${entry} reaches ${module}`);
   }
 });
@@ -51,5 +51,6 @@ test("what an app may import of each is what its docs name", async () => {
   assert.deepEqual(Object.keys(await import("../src/browser.ts")).sort(), ["ServedError", "live"]);
   assert.deepEqual(Object.keys(await import("../src/react.ts")).sort(), ["ServedError", "useLive"]);
   assert.deepEqual(Object.keys(await import("../src/pglite/index.ts")).sort(), ["ConnectionError", "PostgresError", "default", "postgres"]);
+  assert.deepEqual(Object.keys(await import("../src/pglite/react.ts")).sort(), ["useLive"]);
   assert.deepEqual(Object.keys(await import("../src/pglite/server.ts")).sort(), ["syncTables"]);
 });

@@ -6,7 +6,7 @@ Tasks for two people, each with a Postgres of their own in the browser that work
 
 - One route, `syncTables(res, sql.as(…), ["tasks"], { user })` in `server.ts`, for reads, writes and changes as they happen.
 - The same `sql` in the browser, in `main.tsx`: inserts, updates, deletes and live queries, all on the device.
-- A live query as a React hook, in `useQuery.ts`, on `.watch()`. `kybersql/pglite` itself needs no React.
+- Live queries in React, with `useLive()` from `kybersql/pglite/react`.
 - Row-level security in both directions: Bob never receives Ada's private tasks, and a delete the policy forbids is undone and explained.
 - `order by embedding <-> …` with pgvector, with no network. `embed.ts` counts letters where an app would run a model.
 - Opening the page with no network: `sw.js` keeps the page's files, and `vite.config.ts` lists them for it.
