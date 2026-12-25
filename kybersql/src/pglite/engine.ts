@@ -136,17 +136,22 @@ export class Engine {
     this.#emit = emit;
     this.#ready.promise.catch(() => {});
     this.#opened = this.#start();
-    this.#opened.catch((e) => this.#ready.reject(e));
+    this.#opened.catch((e) => {
+      this.#ready.reject(e);
+      this.#say({ status: "error", error: e as Error });
+    });
   }
 
   async #start(): Promise<void> {
     const { PGlite } = await import("@electric-sql/pglite");
-    const { dataDir, extensions } = this.#options;
+    const { dataDir, extensions, user } = this.#options;
     // Not relaxed: a write that has resolved is on the disk, whatever becomes of the tab.
     this.#db = await PGlite.create({ ...(dataDir === undefined ? {} : { dataDir }), extensions, relaxedDurability: false });
     await this.#db.exec(STORE);
-    await this.#db.query("insert into kybersql.device (id) values ($1) on conflict do nothing", [crypto.randomUUID()]);
-    const [device] = (await this.#db.query<{ id: string; tag: string | null; shape: string | null }>("select id, tag, shape from kybersql.device")).rows;
+    await this.#db.query("insert into kybersql.device (id, owner) values ($1, $2) on conflict do nothing", [crypto.randomUUID(), user]);
+    const [device] = (await this.#db.query<{ id: string; owner: string; tag: string | null; shape: string | null }>("select id, owner, tag, shape from kybersql.device")).rows;
+    // Before anything here can be read: with no network, no server is there to turn the wrong user away.
+    if (device!.owner !== user) throw new ConnectionError("WRONG_USER", `The database at ${dataDir} holds another user's rows: give each user a dataDir of their own`);
     this.#id = device!.id;
     this.#db.onNotification((channel) => {
       if (channel !== "kybersql") return;
@@ -230,32 +235,41 @@ export class Engine {
     return open;
   }
 
-  async #query({ text: statement, params, simple, tx }: Operations["query"]): Promise<RawResult> {
+  /** What a statement did, and what each did where the text holds several. */
+  async #query({ text: statement, params, simple, tx }: Operations["query"]): Promise<RawResult | RawResult[]> {
     const on = tx === undefined ? undefined : this.#transaction(tx);
     if (!on) await this.#tables();
     const db = on?.tx ?? this.#db;
     try {
-      let result: Results;
-      if (simple && !params.length) result = (await db.exec(statement, text)).at(-1) ?? ({ rows: [], fields: [] } as unknown as Results);
+      let results: Results[];
+      if (simple && !params.length) results = await db.exec(statement, text);
       else {
         // Each value by the type the statement gives it, which PGlite learns first and asks its serializers by.
         const serializers = new Proxy({}, { get: (_, oid) => (b: Bound) => b.text ?? serialize(b.value, Number(oid), (o) => this.#element(o)), has: () => true });
-        result = await db.query(
-          statement,
-          params.map((p) => (p.text === null ? null : p)),
-          { ...text, serializers, paramTypes: params.map((p) => p.oid) },
-        );
+        results = [
+          await db.query(
+            statement,
+            params.map((p) => (p.text === null ? null : p)),
+            { ...text, serializers, paramTypes: params.map((p) => p.oid) },
+          ),
+        ];
       }
-      const command = (result as { command?: string }).command ?? "";
-      // The outbox's trigger says when a synced table changes. A table of the app's own has none.
-      if (!on && !/^(SELECT|SHOW|SET|EXPLAIN|)$/.test(command)) this.#changed();
-      if (/^(CREATE|ALTER|DROP)/.test(command)) await this.#learnArrays(db);
-      const fields = result.fields.map((f): Field => [f.name, f.dataTypeID, this.#element(f.dataTypeID)]);
-      const rows = result.rows as unknown as Text[][];
-      return { command, count: (result as { rowCount?: number }).rowCount ?? result.affectedRows ?? rows.length, fields, rows };
+      const raw: RawResult[] = [];
+      for (const result of results) raw.push(await this.#result(result, db, !on));
+      return raw.length === 1 ? raw[0]! : raw.length ? raw : { command: "", count: 0, fields: [], rows: [] };
     } catch (e) {
       throw translated(e);
     }
+  }
+
+  async #result(result: Results, db: PGlite | Transaction, committed: boolean): Promise<RawResult> {
+    const command = (result as { command?: string }).command ?? "";
+    // The outbox's trigger says when a synced table changes. A table of the app's own has none.
+    if (committed && !/^(SELECT|SHOW|SET|EXPLAIN|)$/.test(command)) this.#changed();
+    if (/^(CREATE|ALTER|DROP)/.test(command)) await this.#learnArrays(db);
+    const fields = result.fields.map((f): Field => [f.name, f.dataTypeID, this.#element(f.dataTypeID)]);
+    const rows = result.rows as unknown as Text[][];
+    return { command, count: (result as { rowCount?: number }).rowCount ?? result.affectedRows ?? rows.length, fields, rows };
   }
 
   async #begin(mode: string, from: string): Promise<string> {
@@ -287,25 +301,30 @@ export class Engine {
 
   /** Whatever was made here before the call is on the server or refused, and whatever the server had before it is here. */
   async #sync(timeout: number): Promise<void> {
-    await this.#tables();
-    // A write of nothing goes the way of any other, after those made before it.
-    const [row] = (await this.#db.query<{ seq: number }>("update kybersql.device set seq = seq + 1 returning seq")).rows;
-    const seq = Number(row!.seq);
-    this.#marks.add(seq);
     const done = deferred<void>();
-    const waiter = { seq, done: done.resolve };
-    this.#waiting.add(waiter);
-    void this.#push();
+    // From the call: a device waiting for its first tables, or for a transaction to end, is late too.
+    const late = new Promise<never>((_, reject) => done.promise.catch(reject));
+    late.catch(() => {});
     const timer = setTimeout(() => {
       const { error } = this.#status;
       done.reject(new ConnectionError("SYNC_TIMEOUT", `The device did not sync within ${timeout} ms${error ? `: ${error.message}` : ""}`, error));
     }, timeout);
+    const waiter = { seq: 0, done: done.resolve };
     try {
+      await Promise.race([this.#ready.promise, late]);
+      // A write of nothing goes the way of any other, after those made before it.
+      const moved = this.#db.query<{ seq: number }>("update kybersql.device set seq = seq + 1 returning seq");
+      moved.catch(() => {});
+      const { rows } = await Promise.race([moved, late]);
+      waiter.seq = Number(rows[0]!.seq);
+      this.#marks.add(waiter.seq);
+      this.#waiting.add(waiter);
+      void this.#push();
       await done.promise;
     } finally {
       clearTimeout(timer);
       this.#waiting.delete(waiter);
-      this.#marks.delete(seq);
+      this.#marks.delete(waiter.seq);
     }
   }
 

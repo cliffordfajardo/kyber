@@ -39,7 +39,11 @@ export interface Options {
   connect_timeout?: number;
   /** Called with each change of `sql.status`. */
   onStatus?: (status: SyncStatus) => void;
-  /** Called with a write the server refused, which has been undone here. Told once, in whichever tabs are open; one refused while none is, when one next is. */
+  /**
+   * Called with a write the server refused, which has been undone here. Told once, in whichever tabs are
+   * open. The device keeps it until this has returned, or resolved: one refused while no tab was open, or
+   * none had this handler, is told when one next has.
+   */
   onRefused?: (refused: RefusedWrite) => void;
   /** Called where a write of this device's went over a change someone else had made to the same column of the same row. */
   onConflict?: (conflict: Conflict) => void;
@@ -78,7 +82,7 @@ type Rows = readonly (object | undefined)[];
 type Value = pg.ParameterOrFragment<never> | Parameter | PendingQuery<any> | readonly PendingQuery<any>[];
 type WatchOptions<T extends Rows> = Pick<LiveQueryOptions<T, true>, "key" | "signal" | "onError"> & WatchHandlers<T, true>;
 
-/** A live query on the device: kybersql's handle, less what only a server has. */
+/** A live query on the device: kybersql's handle, less what only a server has. Its `sync()` waits for the server, as kybersql's does, and so rejects with no network. */
 export type LocalLiveQuery<T extends Rows> = Pick<LiveQuery<T, true>, "status" | "initialData" | "data" | "sync" | "close" | "batches" | typeof Symbol.asyncIterator | typeof Symbol.asyncDispose>;
 
 /** A query, sent when it is awaited, or a fragment of another. */
@@ -109,9 +113,12 @@ interface Tag {
   typed(value: unknown, oid: number): Parameter;
 }
 
+/** A transaction's result, its promises awaited where it is a list of them, as kybersql's is. */
+type Unwrapped<T> = T extends readonly any[] ? { -readonly [K in keyof T]: Awaited<T[K]> } : T;
+
 /** A transaction on the device, which the server makes one of its own. */
 export interface TransactionSql extends Tag {
-  savepoint<T>(run: (sql: TransactionSql) => T | Promise<T>): Promise<T>;
+  savepoint<T>(run: (sql: TransactionSql) => T | Promise<T>): Promise<Unwrapped<T>>;
 }
 
 export interface Sql extends Tag, AsyncDisposable {
@@ -120,11 +127,15 @@ export interface Sql extends Tag, AsyncDisposable {
    * takes it or refuses it whole. The device has one connection: use the `sql` it is given, since the
    * outer one waits for the transaction to end.
    */
-  begin<T>(run: (sql: TransactionSql) => T | Promise<T>): Promise<T>;
-  begin<T>(mode: string, run: (sql: TransactionSql) => T | Promise<T>): Promise<T>;
+  begin<T>(run: (sql: TransactionSql) => T | Promise<T>): Promise<Unwrapped<T>>;
+  begin<T>(mode: string, run: (sql: TransactionSql) => T | Promise<T>): Promise<Unwrapped<T>>;
   /** A query, live: `` sql.watch`…` `` is `` sql`…`.watch() ``. */
   watch<T extends Rows = Row[]>(template: TemplateStringsArray, ...values: readonly (Value | Helper<any, any>)[]): Promise<LocalLiveQuery<T>>;
   watch<T extends Rows>(query: PendingQuery<T>, options?: WatchOptions<T>): Promise<LocalLiveQuery<T>>;
+  /** A plain SQL string, live: `sql.watch("select … where owner = $1", [owner], options)`. */
+  watch<T extends Rows = Row[]>(query: string, parameters?: readonly unknown[], options?: WatchOptions<T>): Promise<LocalLiveQuery<T>>;
+  /** A plain SQL string with no parameters, live: `sql.watch("select …", options)`. */
+  watch<T extends Rows = Row[]>(query: string, options: WatchOptions<T>): Promise<LocalLiveQuery<T>>;
   /**
    * Resolves once every write made here before the call has reached the server or been refused, and
    * every commit the server had by then is here. Rejects after `timeout` milliseconds, 10,000 by default.
@@ -158,19 +169,29 @@ export function postgres(url: string, options: Options = {}): Sql {
   const told = new Set<number>();
   /** This client's own forget() ends it once it has been answered; another tab's ends it at once. */
   let forgetting = false;
+  let warned = false;
   const hear = (e: EngineEvent) => {
     if (e.event === "status") say(e.status);
     else if (e.event === "changed") for (const w of watches) w.stale();
     else if (e.event === "conflict") {
       const { table, key, columns } = e.conflict;
-      onConflict?.({ table, key: values(key), columns: Object.fromEntries(Object.entries(columns).map(([n, { mine, theirs }]) => [n, { mine: value(mine), theirs: value(theirs) }])) });
+      if (onConflict) void (async () => onConflict({ table, key: values(key), columns: Object.fromEntries(Object.entries(columns).map(([n, { mine, theirs }]) => [n, { mine: value(mine), theirs: value(theirs) }])) }))();
+      else if (!warned) {
+        warned = true;
+        console.warn(`A write to ${table} replaced what someone else had written to ${Object.keys(columns).join(", ")} meanwhile. postgres(url, { onConflict }) hears of each; this is said once.`);
+      }
     } else if (e.event === "refused") {
       const { seq, refusal, changes } = e.refused;
       if (told.has(seq)) return;
       told.add(seq);
-      if (onRefused) onRefused({ ...refusal, writes: changes.map(rowWrite) });
-      else console.warn(`The server refused a write to ${[...new Set(changes.map((c) => c.table))].join(", ")}, which has been undone here: ${refusal.message} (${refusal.code}). postgres(url, { onRefused }) hears of these.`);
-      void host.call("heard", { seq }).catch(() => {});
+      // An app's own error is the page's to hear of, and leaves the refusal to be told again.
+      if (onRefused)
+        void (async () => {
+          await onRefused({ ...refusal, writes: changes.map(rowWrite) });
+          await host.call("heard", { seq }).catch(() => {});
+        })();
+      else
+        console.warn(`The server refused a write to ${[...new Set(changes.map((c) => c.table))].join(", ")}, which has been undone here: ${refusal.message} (${refusal.code}). postgres(url, { onRefused }) hears of these, and until it does the device keeps them.`);
     } else if (!forgetting) void end();
   };
 
@@ -203,13 +224,24 @@ export function postgres(url: string, options: Options = {}): Sql {
     });
   };
 
-  const call = (built: Built, simple: boolean, tx?: string): Promise<RawResult> => host.call("query", { ...built, simple, ...(tx !== undefined && { tx }) });
+  /** The transactions open here, which every statement outside them waits for. */
+  let transactions = 0;
+  const patiently = <T>(asked: Promise<T>): Promise<T> => {
+    if (!transactions) return asked;
+    const timer = setTimeout(
+      () => console.warn(`A statement has waited ${WAITED_MS / 1000} s for a transaction of this client to end. Inside sql.begin(), use the sql it gives you: the transaction waits for one made on the outer sql, which waits for the transaction.`),
+      WAITED_MS,
+    );
+    return asked.finally(() => clearTimeout(timer));
+  };
+  const catchUp = ({ timeout = 10_000 }: SyncOptions = {}): Promise<void> => host.call("sync", { timeout });
+  const call = (built: Built, simple: boolean, tx?: string): Promise<RawResult | RawResult[]> => host.call("query", { ...built, simple, ...(tx !== undefined && { tx }) });
   const openWatch: OpenWatch = async (built, options) => {
     if (ending) throw new ConnectionError("CONNECTION_ENDED", "The client has ended");
-    const watch = new Watch<any>(() => call(built, false), options, () => watches.delete(watch));
+    const watch = new Watch<any>(() => call(built, false) as Promise<RawResult>, options, () => watches.delete(watch), catchUp);
     // Heard from before its first rows are read, so that no change falls between.
     watches.add(watch);
-    await watch.open();
+    await patiently(watch.open());
     return watch;
   };
 
@@ -228,7 +260,7 @@ export function postgres(url: string, options: Options = {}): Sql {
         const before = failure;
         await plainly(`savepoint ${name}`);
         try {
-          const result = await inner(sql as unknown as TransactionSql);
+          const result = await settled(inner(sql as unknown as TransactionSql));
           if (failure !== before) throw failure!.e;
           await plainly(`release ${name}`);
           return result;
@@ -243,28 +275,39 @@ export function postgres(url: string, options: Options = {}): Sql {
   };
 
   const sql = Object.assign(
-    tag((built, simple) => call(built, simple), openWatch),
+    tag((built, simple) => patiently(call(built, simple)), openWatch),
     {
       async begin(...args: unknown[]) {
         const inner = args.pop() as (sql: TransactionSql) => unknown;
-        const tx = (await host.call("begin", { mode: (args[0] as string | undefined) ?? "" })) as string;
+        const tx = (await patiently(host.call("begin", { mode: (args[0] as string | undefined) ?? "" }))) as string;
+        transactions++;
         const { sql, failed } = transaction(tx);
         let result: unknown;
         try {
-          result = await inner(sql);
-          if (Array.isArray(result)) result = await Promise.all(result);
+          result = await settled(inner(sql));
           const failure = failed() as { e: unknown } | undefined;
           // Caught by the caller or not, Postgres commits nothing after it.
           if (failure) throw failure.e;
         } catch (e) {
           await host.call("end", { tx, commit: false }).catch(() => {});
           throw e;
+        } finally {
+          transactions--;
         }
         await host.call("end", { tx, commit: true });
         return result;
       },
-      watch: (first: any, ...rest: unknown[]) => (first instanceof Query ? first.watch(rest[0] as object) : (sql as any)(first, ...rest).watch()),
-      sync: ({ timeout = 10_000 }: SyncOptions = {}) => host.call("sync", { timeout }),
+      async watch(first: any, ...rest: any[]) {
+        if (Array.isArray(first?.raw)) return (sql as any)(first, ...rest).watch();
+        if (typeof first === "string") {
+          const [parameters, options] = Array.isArray(rest[0]) ? rest : [[], rest[0]];
+          return openWatch(build({ [isTemplate]: true, strings: [first], args: parameters, tagged: false }), options ?? {});
+        }
+        if (!(first instanceof Query)) throw new TypeError("sql.watch() takes a query of this sql's, or SQL as text. Standard Queries and the ORM adapters do not run on a device yet");
+        if (!first.isOf(openWatch)) throw new TypeError("A query runs on the client that made it, as its user: watch it through that sql");
+        return first.watch(rest[0]);
+      },
+      sync: catchUp,
       end,
       async forget({ force = false }: { force?: boolean } = {}) {
         forgetting = true;
@@ -284,6 +327,15 @@ export function postgres(url: string, options: Options = {}): Sql {
 }
 
 export default postgres;
+
+/** How long a statement waits for a transaction before the client says what may be wrong. */
+const WAITED_MS = 5000;
+
+/** What a transaction's function returned, each query sent where it is a list of them. */
+const settled = async (result: unknown): Promise<unknown> => {
+  const x = await result;
+  return Array.isArray(x) ? Promise.all(x) : x;
+};
 
 /** The engine itself, where there is no other tab to share it with. */
 function inProcess(engine: Engine): Host {
@@ -319,7 +371,7 @@ function resultOf(raw: RawResult, arrays: boolean): any {
 // ---------------------------------------------------------------------------------------------
 // Queries.
 
-type Run = (built: Built, simple: boolean) => Promise<RawResult>;
+type Run = (built: Built, simple: boolean) => Promise<RawResult | RawResult[]>;
 type OpenWatch = (built: Built, options: AnyWatch) => Promise<Watch<any>>;
 type AnyWatch = Pick<LiveQueryOptions<any, true>, "key" | "signal" | "onError"> & WatchHandlers<any, true>;
 
@@ -356,7 +408,7 @@ class Query extends Promise<any> implements Template {
     this.#sent = true;
     // Built in the turn it was sent in, so that a row changed after is not what goes.
     try {
-      this.#run(build(this), this.#simple).then((raw) => this.#settle.resolve(resultOf(raw, this.#arrays)), this.#settle.reject);
+      this.#run(build(this), this.#simple).then((raw) => this.#settle.resolve(Array.isArray(raw) ? raw.map((r) => resultOf(r, this.#arrays)) : resultOf(raw, this.#arrays)), this.#settle.reject);
     } catch (e) {
       this.#settle.reject(e);
     }
@@ -388,6 +440,11 @@ class Query extends Promise<any> implements Template {
     return new Query(JOIN, [new Join(this, [...items].filter((x) => x !== false && x !== null && x !== undefined))], true, this.#run, this.#open);
   }
 
+  /** Whether `open` is what makes it live: a transaction's query has nothing that does. */
+  isOf(open: OpenWatch): boolean {
+    return !this.#open || this.#open === open;
+  }
+
   async watch(options: AnyWatch = {}): Promise<Watch<any>> {
     if (!this.#open) throw new TypeError("A live query does not start in a transaction, whose rows nobody else can see yet: start it on the client's own sql");
     if (this.#sent) throw new TypeError("This query has run: a live query starts from one that has not, as sql`…`.watch()");
@@ -409,6 +466,7 @@ class Watch<R> {
   readonly #run: () => Promise<RawResult>;
   readonly #options: AnyWatch;
   readonly #leave: () => void;
+  readonly #catchUp: (options?: SyncOptions) => Promise<void>;
   readonly #readers = new Set<Reader<LiveBatch<R[], true>>>();
   status: LiveStatus = "connecting";
   data: R[] = [];
@@ -420,8 +478,9 @@ class Watch<R> {
   #running: Promise<void> | undefined;
   #stale = false;
 
-  constructor(run: () => Promise<RawResult>, options: AnyWatch, leave: () => void) {
+  constructor(run: () => Promise<RawResult>, options: AnyWatch, leave: () => void, catchUp: (options?: SyncOptions) => Promise<void>) {
     this.#run = run;
+    this.#catchUp = catchUp;
     this.#options = options;
     this.#leave = leave;
   }
@@ -491,10 +550,14 @@ class Watch<R> {
   }
 
   #deliver(batch: LiveBatch<R[], true>): void {
-    const { onAdded, onChanged, onRemoved, onValue } = this.#options as { [K in "onAdded" | "onChanged" | "onRemoved" | "onValue"]?: (x: any) => void };
+    const { onAdded, onChanged, onRemoved, onValue } = this.#options as { [K in "onAdded" | "onChanged" | "onRemoved" | "onValue"]?: (x: any) => unknown };
+    // What a handler throws ends the live query, as with a statement's error, and so does what its promise rejects with.
+    const tell = (handler: ((x: any) => unknown) | undefined, x: unknown) => {
+      if (handler && this.status === "live") void Promise.resolve(handler(x)).catch((e: unknown) => this.ended({ e }));
+    };
     for (const r of this.#readers) r.push(batch);
-    for (const e of batch.events) ({ added: onAdded, changed: onChanged, removed: onRemoved })[e.kind]?.(e);
-    onValue?.(batch.value);
+    for (const e of batch.events) tell({ added: onAdded, changed: onChanged, removed: onRemoved }[e.kind], e);
+    tell(onValue, batch.value);
   }
 
   ended(failure: { e: unknown } | undefined): void {
@@ -509,7 +572,8 @@ class Watch<R> {
     else if (!this.#readers.size) console.warn("A live query on the device ended:", failure.e);
   }
 
-  async sync(): Promise<void> {
+  async sync(options?: SyncOptions): Promise<void> {
+    if (this.status === "live") await this.#catchUp(options);
     if (this.status === "live") {
       await this.#running;
       this.#stale = true;

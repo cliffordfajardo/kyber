@@ -14,7 +14,7 @@ const named = (t: TableShape) => `${quote(t.schema)}.${quote(t.name)}`;
 
 export const STORE = `
 create schema if not exists kybersql;
-create table if not exists kybersql.device (one bool primary key default true check (one), id uuid not null, seq bigint not null default 0, tag text, shape text);
+create table if not exists kybersql.device (one bool primary key default true check (one), id uuid not null, owner text not null, seq bigint not null default 0, tag text, shape text);
 create table if not exists kybersql.changes (
   id bigint generated always as identity primary key, seq bigint not null, xid xid8 not null default pg_current_xact_id(),
   tab text not null, kind text not null, key text[] not null, new jsonb, old jsonb, cascaded bool not null);
