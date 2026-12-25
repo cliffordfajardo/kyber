@@ -150,6 +150,21 @@ function part(before: string, x: unknown, o: Bound[], after = ""): string {
   return bind(x, o);
 }
 
+/** What in a text holds no words of its statement: comments, strings, quoted names and dollar quotes. */
+const OPAQUE = /--[^\n]*|\/\*[^]*?\*\/|(?<![\w$])e'(?:\\[^]|''|[^'\\])*'|'(?:''|[^'])*'|"(?:""|[^"])*"|(?<![\w$])\$(\w*)\$[^]*?\$\1\$/gi;
+
+const ENDS = /^\s*(commit|end|abort|prepare\s+transaction|rollback(?!(\s+(work|transaction))?\s+to\b))\b/i;
+const BEGINS_OR_ENDS = new RegExp(`${ENDS.source}|^\\s*(begin|start\\s+transaction)\\b`, "i");
+
+/** Whether one of a text's statements ends the transaction it is sent in, or, where there is none, begins or ends one. */
+export function controls(text: string, inside: boolean): boolean {
+  const control = inside ? ENDS : BEGINS_OR_ENDS;
+  return text
+    .replace(OPAQUE, " ")
+    .split(";")
+    .some((statement) => control.test(statement));
+}
+
 const fragment = (q: Template, o: Bound[]) => (q.tagged ? stringify(q, o) : q.strings[0]!);
 
 function joined(join: Join, o: Bound[], before: string, after: string): string {

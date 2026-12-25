@@ -33,12 +33,14 @@ interface Row {
   columns: Column[];
   also: { kind: "c" | "u" | "x" | "f" | "i"; sql: string; columns: string[]; target: string | null }[] | null;
   search_path: string;
+  time_zone: string;
   styles: boolean;
 }
 
 interface Column {
   name: string;
   type: string;
+  sorted: boolean;
   not_null: boolean;
   readable: boolean;
   insertable: boolean;
@@ -55,12 +57,15 @@ interface Column {
 const CATALOG = `
 select json_build_object(
   'oid', c.oid::text, 'schema', n.nspname, 'name', c.relname, 'kind', c.relkind, 'rls', row_security_active(c.oid), 'role', current_user,
-  'search_path', current_setting('search_path'),
+  'search_path', current_setting('search_path'), 'time_zone', current_setting('TimeZone'),
   'styles', current_setting('DateStyle') like 'ISO%' and current_setting('IntervalStyle') = 'postgres',
   'key', (select json_agg(a.attname order by k.at) from pg_index i, unnest(i.indkey::int2[]) with ordinality k(num, at) join pg_attribute a on a.attrelid = c.oid and a.attnum = k.num
     where i.indrelid = c.oid and i.indisprimary and k.at <= i.indnkeyatts),
   'columns', (select json_agg(json_build_object(
       'name', a.attname, 'type', format_type(b.type, b.mod), 'not_null', a.attnotnull,
+      -- 100 is the database's own collation, which is asked for a pair that bytes put the other way round.
+      'sorted', case a.attcollation when 0 then false when 100 then 'a' < 'B'
+        else (select co.collprovider = 'i' or (co.collprovider = 'c' and co.collcollate !~ '^(C|POSIX)') from pg_collation co where co.oid = a.attcollation) end,
       'readable', has_column_privilege(c.oid, a.attnum, 'select'), 'insertable', has_column_privilege(c.oid, a.attnum, 'insert'),
       'generated', a.attgenerated <> '', 'expression', pg_get_expr(d.adbin, d.adrelid),
       'calls', (select max(p.provolatile) from pg_depend x join pg_proc p on p.oid = x.refobjid
@@ -144,7 +149,7 @@ export async function served(user: Sql, tables: Synced): Promise<Served> {
       if (c.extension) extensions.set(c.extension.name, c.extension);
       else if (c.enum) enums.set(`${c.enum.schema}.${c.enum.name}`, c.enum);
       else if (!c.builtin) throw refuse("0A000", `${name}.${c.name} is of type ${c.type}, a type of this database's own that a device cannot make. Name the columns to serve: { ${name}: sql\`select … from ${name}\` }`);
-      const column: ColumnShape = { name: c.name, type: c.type, notNull: c.not_null };
+      const column: ColumnShape = { name: c.name, type: c.type, ...(c.sorted && { sorted: true }), notNull: c.not_null };
       const foreign = c.calls !== null || (c.expression !== null && SESSION.test(c.expression));
       if (c.generated) column.generated = foreign ? null : c.expression;
       else if (!c.insertable) column.later = true;
@@ -190,6 +195,7 @@ export async function served(user: Sql, tables: Synced): Promise<Served> {
       );
       const shape = {
         search_path: rows[0]!.row.search_path,
+        time_zone: rows[0]!.row.time_zone,
         extensions: [...extensions.values()],
         enums: [...enums.values()],
         tables: out.map(({ id, schema, name, columns, key }): TableShape => ({ id, schema, name, columns, key })),

@@ -3,7 +3,8 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import pg from "postgres";
 import { postgres } from "../src/index.ts";
-import { Builder, build, Identifier, isTemplate, Join, JOIN, Parameter, parseArray, reader, serialize, elementOf } from "../src/pglite/sql.ts";
+import { beginsTransaction, endsTransaction, statementsIn } from "../src/client.ts";
+import { Builder, build, controls, Identifier, isTemplate, Join, JOIN, Parameter, parseArray, reader, serialize, elementOf } from "../src/pglite/sql.ts";
 
 const theirs: any = pg("postgres://nobody@127.0.0.1:1/none");
 const query = (strings: readonly string[], args: unknown[]) => ({
@@ -68,4 +69,17 @@ test("values are read and written as postgres.js does", { skip: !process.env.KYB
     await sql.end();
   }
   assert.deepEqual(parseArray("[0:1]={a,b}", (x) => x), ["a", "b"]);
+});
+
+test("a statement that begins or ends a transaction is known for one, as kybersql knows it", () => {
+  const texts = [
+    "begin", "BEGIN read only", " \n start  transaction", "start", "commit", "Commit;", "end", "end work", "abort", "rollback", "rollback work", "rollback to a", "ROLLBACK  WORK to savepoint a", "rollback transaction to a", "rollback token",
+    "savepoint a", "release a", "prepare transaction 'x'", "prepare x as select 1", "commit prepared 'x'", "select 1; commit", ";;commit", "-- commit\nselect 1", "-- x\ncommit", "/* commit; */ select 1", "/* x */ commit", "rollback /* x */ to a", "select '; commit; '", "select 'it''s; commit'",
+    "select e'\\'; commit; '", "select 'a\\'; commit", 'select 1 as "; commit"', "do $$ begin perform 1; commit; end $$", "do $a$ begin perform $$; commit$$; end $a$; commit", "select case when true then 1 end", "select 1 as end", "endless", "select $1; end", "table$1; commit", "", "beginning",
+  ];
+  for (const text of texts) {
+    const all = statementsIn(text);
+    assert.equal(controls(text, true), all.some(endsTransaction), text);
+    assert.equal(controls(text, false), all.some((s) => beginsTransaction(s) || endsTransaction(s)), text);
+  }
 });

@@ -71,10 +71,12 @@ export class World {
     this.url = `http://127.0.0.1:${(server.address() as AddressInfo).port}/sync`;
   }
 
-  static async make(url: string, name: string, more = ""): Promise<World> {
+  /** `made` is what `create database` takes after the name, and `zone` the database's TimeZone. */
+  static async make(url: string, name: string, { more = "", made = "", zone = "" } = {}): Promise<World> {
     const admin = new Postgres(url, { max: 2 });
     await dropWithWorker(admin, name);
-    await admin.query(`create database ${name}`);
+    await admin.query(`create database ${name} ${made}`);
+    if (zone) await admin.query(`alter database ${name} set timezone to '${zone}'`);
     const sql = postgres(url.replace(/\/[^/]*$/, `/${name}`), { onnotice() {} });
     await sql.unsafe(SCHEMA + more).simple();
     const net: Net = { state: "up", posts: 0, away: new Set() };

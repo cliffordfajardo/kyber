@@ -103,8 +103,10 @@ function column(t: TableShape, c: ColumnShape): string {
       : c.default !== undefined
         ? ` default ${c.default}`
         : "";
+  // PGlite sorts by bytes unless told otherwise. Unicode's own order is the one it has, and what most languages' come to.
+  const type = `${c.type}${c.sorted ? ' collate "unicode"' : ""}`;
   // What only the server can fill in is null here until it has.
-  return `${quote(c.name)} ${c.type}${value}${c.notNull && !c.later && c.generated === undefined ? " not null" : ""}`;
+  return `${quote(c.name)} ${type}${value}${c.notNull && !c.later && c.generated === undefined ? " not null" : ""}`;
 }
 
 /** What makes the server's tables here. The schemas and types first, then the tables, each with the trigger that records its writes. */

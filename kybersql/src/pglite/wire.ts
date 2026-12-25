@@ -10,6 +10,8 @@ export type Text = string | null;
 export interface Shape {
   hash: string;
   search_path: string;
+  /** The user's TimeZone: what a day is, and the zone of a time that names none. */
+  time_zone: string;
   extensions: { name: string; schema: string }[];
   /** Enums, by their quoted names. */
   enums: { schema: string; name: string; labels: string[] }[];
@@ -31,6 +33,8 @@ export interface ColumnShape {
   name: string;
   /** Its type as SQL, a domain's as the type beneath it. */
   type: string;
+  /** Its text sorts as a language's words do, not by their bytes. */
+  sorted?: true;
   notNull: boolean;
   /** SQL the device can run: the server's own, or the value it had for this user. */
   default?: string;

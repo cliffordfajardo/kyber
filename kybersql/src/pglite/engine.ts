@@ -578,6 +578,8 @@ export class Engine {
 
   async #know(shape: Shape): Promise<void> {
     await this.#db.query("select set_config('search_path', $1, false)", [shape.search_path]);
+    // A zone of the server's own files may be none PGlite has.
+    await this.#db.query("select set_config('TimeZone', $1, false)", [shape.time_zone]).catch(() => {});
     this.#shape = shape;
     await this.#learnArrays(this.#db);
     const { rows } = await this.#db.query<{ tab: string; col: string; oid: number }>(

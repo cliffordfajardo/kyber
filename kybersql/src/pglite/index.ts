@@ -13,7 +13,7 @@ import type { Helper } from "postgres";
 import { diff } from "../diff.ts";
 import type { LiveBatch, LiveEvent, LiveQuery, LiveQueryOptions, LiveStatus, SyncOptions, WatchHandlers } from "../live.ts";
 import { Engine, type EngineEvent, type RawChange, type RawResult, type SyncStatus } from "./engine.ts";
-import { asked, Builder, type Built, build, ConnectionError, generic, Identifier, isTemplate, Join, JOIN, Parameter, reader, type Template } from "./sql.ts";
+import { asked, Builder, type Built, build, ConnectionError, controls, generic, Identifier, isTemplate, Join, JOIN, Parameter, reader, type Template } from "./sql.ts";
 import { type Host, Tabs } from "./tabs.ts";
 import type { Text } from "./wire.ts";
 
@@ -318,7 +318,10 @@ export function postgres(url: string, options: Options = {}): PgliteSql {
     return asked.finally(() => clearTimeout(timer));
   };
   const catchUp = ({ timeout = 10_000 }: SyncOptions = {}): Promise<void> => host.call("sync", { timeout });
-  const call = (built: Built, simple: boolean, tx?: string): Promise<RawResult | RawResult[]> => host.call("query", { ...built, simple, ...(tx !== undefined && { tx }) });
+  const call = async (built: Built, simple: boolean, tx?: string): Promise<RawResult | RawResult[]> => {
+    if (controls(built.text, tx !== undefined)) throw tx === undefined ? generic("UNSAFE_TRANSACTION", "A transaction begins with sql.begin(): every tab shares the device's one connection, and would be in one begun by a statement") : new TypeError("A transaction ends with its function: it commits when the function resolves, and rolls back when it throws");
+    return host.call("query", { ...built, simple, ...(tx !== undefined && { tx }) });
+  };
   const openWatch: OpenWatch = async (built, options) => {
     if (ending) throw new ConnectionError("CONNECTION_ENDED", "The client has ended");
     const watch = new Watch<any>(() => call(built, false) as Promise<RawResult>, options, () => watches.delete(watch), catchUp);

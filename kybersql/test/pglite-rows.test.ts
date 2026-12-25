@@ -7,13 +7,13 @@ import { list, titles, until, url, World, worldOf } from "./pglite-server.ts";
 const { live } = await worldOf("kyber_test_pglite_rows");
 
 live("pgvector finds the nearest rows with no network, a row written there among them", async (w) => {
-  const v = await World.make(url!, "kyber_test_pglite_vector", `
+  const v = await World.make(url!, "kyber_test_pglite_vector", { more: `
     create extension vector;
     create table notes (id uuid primary key default gen_random_uuid(), owner text not null default me(), title text not null, embedding vector(3));
     create index on notes using hnsw (embedding vector_cosine_ops);
     alter table notes enable row level security; create policy mine on notes to kyber_test_pglite_user using (owner = me());
     grant select, insert, update, delete on notes to kyber_test_pglite_user;
-    insert into notes (owner, title, embedding) values ('ada', 'cat', '[1,0,0]'), ('ada', 'dog', '[0.9,0.1,0]'), ('ada', 'car', '[0,0,1]'), ('bob', 'secret cat', '[1,0,0]')`);
+    insert into notes (owner, title, embedding) values ('ada', 'cat', '[1,0,0]'), ('ada', 'dog', '[0.9,0.1,0]'), ('ada', 'car', '[0,0,1]'), ('bob', 'secret cat', '[1,0,0]')` });
   try {
     v.tables = ["notes"];
     const without = v.device("ada");

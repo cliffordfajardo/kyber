@@ -1,8 +1,10 @@
 // Functions an app writes once, with `Sql` from `kybersql/pglite`, do the same on its server as on a device.
 import assert from "node:assert/strict";
+import { test } from "node:test";
 import { ConnectionError as ServerConnectionError, PostgresError as ServerError } from "../src/index.ts";
 import { ConnectionError, type Fragment, PostgresError, type Sql, type TransactionSql } from "../src/pglite/index.ts";
-import { list, worldOf } from "./pglite-server.ts";
+import { list, url, World, worldOf } from "./pglite-server.ts";
+import { liveSkip } from "./helpers.ts";
 
 const { live } = await worldOf("kyber_test_pglite_shared");
 
@@ -152,6 +154,16 @@ live("a transaction that has ended sends nothing more", async (w) => {
   }
 });
 
+live("a statement that begins or ends a transaction is refused, and one in a transaction undoes it", async (w) => {
+  for (const sql of [w.as("ada"), w.device("ada")] as Sql[]) {
+    const id = await list(sql, false);
+    for (const text of ["begin", "commit", "select 1; rollback"]) await assert.rejects(sql.unsafe(text).execute(), { code: "UNSAFE_TRANSACTION" });
+    await assert.rejects(sql.begin(async (tx) => (await add(tx, { list_id: id, title: "a" }), await tx`commit`)), { name: "TypeError", message: /ends with its function/ });
+    await sql.begin(async (tx) => (await tx`savepoint one`, await add(tx, { list_id: id, title: "b" }), await tx`rollback to one`));
+    assert.equal((await find(sql, id)).length, 0);
+  }
+});
+
 live("what a device rolls back never reaches the server, and what it keeps does", async (w) => {
   const ada = w.device("ada");
   const id = await list(ada, false);
@@ -164,4 +176,29 @@ live("what a device rolls back never reaches the server, and what it keeps does"
   await ada.sync();
   assert.equal(ada.status.unsent, 0);
   assert.deepEqual([...(await w.sql`select op, title from writes`)], [{ op: "INSERT", title: "kept" }]);
+});
+
+test("text sorts and a day begins on a device as on its server, whatever language and zone that has", { skip: await liveSkip(url) }, async () => {
+  const w = await World.make(url!, "kyber_test_pglite_shared_locale", { made: "template template0 locale_provider icu icu_locale 'en'", zone: "Asia/Kolkata", more: 'alter table todos add bytes text collate "C";' });
+  try {
+    const words = ["b", "A", "a", "B", "é", "e", "_z", "10", "9", "Zed", "apple pie", "applesauce", "-x"];
+    const story = async (sql: Sql) => {
+      const id = await list(sql, false);
+      await sql`insert into todos ${sql(words.map((title) => ({ list_id: id, title, bytes: title })))}`;
+      // No zone named, so the session's: midnight there is 18:30 the day before in UTC.
+      const [day] = await sql<{ due: Date; day: string }[]>`update todos set due = '2026-03-01 00:00' where list_id = ${id} and title = 'a' returning due, due::date::text as day`;
+      const of = async (rows: PromiseLike<{ x: string }[]>) => (await rows).map((r) => r.x).join(" ");
+      return {
+        words: await of(sql<{ x: string }[]>`select title as x from todos where list_id = ${id} order by title`),
+        bytes: await of(sql<{ x: string }[]>`select bytes as x from todos where list_id = ${id} order by bytes`),
+        after: await of(sql<{ x: string }[]>`select title as x from todos where list_id = ${id} and title > 'b' order by title`),
+        due: day!.due.toISOString(), day: day!.day, today: (await sql`select current_date::text as x`)[0]!.x, zone: (await sql`show timezone`)[0]!.TimeZone,
+      };
+    };
+    const onServer = await story(w.as("ada"));
+    assert.deepEqual([onServer.words, onServer.due, onServer.day, onServer.zone], ["_z -x 10 9 a A apple pie applesauce b B e é Zed", "2026-02-28T18:30:00.000Z", "2026-03-01", "Asia/Kolkata"]);
+    assert.deepEqual(await story(w.device("ada")), onServer);
+  } finally {
+    await w.end();
+  }
 });
