@@ -14,7 +14,7 @@ const users = new Set(["ada", "bob"]);
 async function handle(req: IncomingMessage, res: ServerResponse) {
   const path = new URL(req.url ?? "/", "http://localhost").pathname;
 
-  if (path === "/sync") {
+  if (path === "/api/sync") {
     // An app reads its session here. This one takes the page's word for who is asking.
     const user = String(req.headers["x-user"]);
     if (!users.has(user)) return void res.writeHead(401).end();

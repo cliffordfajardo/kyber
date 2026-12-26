@@ -33,7 +33,7 @@ function Person({ user }: { user: string }) {
 
   useEffect(() => {
     const say = (note: string) => setNotes((notes) => [note, ...notes].slice(0, 3));
-    const sql = postgres("/sync", {
+    const sql = postgres("/api/sync", {
       pglite: {
         user,
         headers: { "x-user": user },
