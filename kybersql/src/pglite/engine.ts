@@ -55,8 +55,8 @@ export type EngineEvent =
   | { event: "forgotten" };
 
 export interface Operations {
-  /** `watch`: a live query's, which runs again after every commit, so it may not make one. */
-  query: { text: string; params: Bound[]; simple: boolean; tx?: string; watch?: boolean };
+  /** `watch`: a live query's, which runs again after every commit, so it may not make one. `again`: asked of a worker that closed before it answered, so what it may have written is not written twice. */
+  query: { text: string; params: Bound[]; simple: boolean; tx?: string; watch?: boolean; again?: boolean };
   begin: { mode: string };
   end: { tx: string; commit: boolean };
   sync: { timeout: number };
@@ -123,6 +123,8 @@ export class Engine {
   #elements = new Map<number, number>();
   #status: SyncStatus = { status: "connecting", unsent: 0, error: undefined };
   readonly #open = new Map<string, Open>();
+  /** The tabs that have gone, whose transactions may still be waiting to begin. */
+  readonly #gone = new Set<string>();
   readonly #stop = new AbortController();
   #wake = deferred<void>();
   /** The requests in flight. */
@@ -217,6 +219,7 @@ export class Engine {
 
   /** A tab that has gone leaves its transactions, which would keep every other from the database. */
   async gone(from: string): Promise<void> {
+    this.#gone.add(from);
     for (const open of [...this.#open.values()]) if (open.from === from) await open.finish(false).catch(() => {});
   }
 
@@ -245,24 +248,19 @@ export class Engine {
   }
 
   /** What a statement did, and what each did where the text holds several. */
-  async #query({ text: statement, params, simple, tx, watch }: Operations["query"]): Promise<RawResult | RawResult[]> {
+  async #query({ text: statement, params, simple, tx, watch, again }: Operations["query"]): Promise<RawResult | RawResult[]> {
     const on = tx === undefined ? undefined : this.#transaction(tx);
     if (!on) await this.#tables();
     const db = on?.tx ?? this.#db;
+    const send = async (db: PGlite | Transaction): Promise<Results[]> => {
+      if (simple && !params.length) return db.exec(statement, text);
+      // Each value by the type the statement gives it, which PGlite learns first and asks its serializers by.
+      const serializers = new Proxy({}, { get: (_, oid) => (b: Bound) => b.text ?? serialize(b.value, Number(oid), (o) => this.#element(o)), has: () => true });
+      const values = params.map((p) => (p.text === null ? null : p));
+      return [await db.query(statement, values, { ...text, serializers, paramTypes: params.map((p) => p.oid) })];
+    };
     try {
-      let results: Results[];
-      if (simple && !params.length) results = await db.exec(statement, text);
-      else {
-        // Each value by the type the statement gives it, which PGlite learns first and asks its serializers by.
-        const serializers = new Proxy({}, { get: (_, oid) => (b: Bound) => b.text ?? serialize(b.value, Number(oid), (o) => this.#element(o)), has: () => true });
-        const run = (db: PGlite | Transaction): Promise<Results> =>
-          db.query(
-            statement,
-            params.map((p) => (p.text === null ? null : p)),
-            { ...text, serializers, paramTypes: params.map((p) => p.oid) },
-          );
-        results = [await (watch ? this.#db.transaction(async (tx) => (await tx.exec("set transaction read only"), run(tx))) : run(db))];
-      }
+      const results = await (watch || again ? this.#db.transaction(async (tx) => (await tx.exec("set transaction read only"), send(tx))) : send(db));
       const raw: RawResult[] = [];
       for (const result of results) raw.push(await this.#result(result, db, !on));
       return raw.length === 1 ? raw[0]! : raw.length ? raw : { command: "", count: 0, fields: [], rows: [] };
@@ -291,6 +289,8 @@ export class Engine {
     const ending = deferred<boolean>();
     const rollback = new Error("rollback");
     const over = this.#db.transaction(async (tx) => {
+      // It waited for another transaction, and nobody is left to end this one.
+      if (this.#gone.has(from) || this.#stop.signal.aborted) throw ended();
       if (mode) await tx.exec(`set transaction ${mode}`);
       this.#open.set(id, {
         tx,

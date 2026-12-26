@@ -60,7 +60,10 @@ export function unwired({ name, message, fields }: Wired): Error {
 
 export const lockOf = (name: string, what = "") => `kybersql:${name}${what && `:${what}`}`;
 
-/** What reads and writes nothing may be asked again of the next leader; anything else may have been done. */
+/** The worker closed with this begun, and its answer lost. */
+const unknown = () => new ConnectionError("CONNECTION_CLOSED", "The tab that ran the database closed before it answered: whether the statement ran is unknown");
+
+/** What only reads may be asked again of the next leader; anything else may have been done. A function a SELECT calls may write, so the next runs it read-only, where it fails instead. */
 const again = ({ op, args }: Pick<Call, "op" | "args">) => op === "hello" || op === "sync" || op === "heard" || (op === "query" && args.tx === undefined && (args.watch || /^\s*(select|table|values|show)\b/i.test(args.text)));
 
 export class Tabs implements Host {
@@ -80,7 +83,7 @@ export class Tabs implements Host {
     this.#name = options.name;
     this.#headers = headers;
     this.#channel = new BroadcastChannel(lockOf(this.#name));
-    this.#channel.onmessage = (e) => {
+    const hear = (e: unknown) => {
       const { data } = e as Message<Reply>;
       if ("emitted" in data) return emit(data.emitted);
       if ("leader" in data) return this.#follow(data.leader);
@@ -88,13 +91,19 @@ export class Tabs implements Host {
       const waiting = this.#calls.get(data.id);
       if ("taken" in data) return void (waiting && (waiting.taken = data.taken));
       this.#calls.delete(data.id);
-      if ("error" in data) waiting?.reject(unwired(data.error));
+      if ("error" in data) waiting?.reject(waiting.call.args.again && data.error.fields.code === "25006" ? unknown() : unwired(data.error));
       else waiting?.resolve(data.value);
     };
     const { signal } = this.#ended;
     const held = () => new Promise<void>((done) => signal.addEventListener("abort", () => done(), { once: true }));
-    // Held for as long as the tab lives: whoever is given it next knows the tab has gone.
-    void navigator.locks.request(lockOf(this.#name, this.#id), held);
+    // Held for as long as the tab lives: whoever is given it next knows the tab has gone, so nobody hears of the tab before it has it.
+    void navigator.locks.request(lockOf(this.#name, this.#id), () => {
+      if (signal.aborted) return;
+      this.#channel.onmessage = hear;
+      // Any worker that leads already says so.
+      this.#channel.postMessage({ from: this.#id, id: 0, op: "hello", args: {} } satisfies Call);
+      return held();
+    });
     void navigator.locks
       .request(lockOf(this.#name), { signal }, async () => {
         const sent = await Promise.all(Object.entries(extensions).map(([key, e]) => sendable(key, e)));
@@ -102,9 +111,7 @@ export class Tabs implements Host {
         await this.#lead({ ...start, extensions: sent });
       })
       .catch((e: Error) => signal.aborted || this.#fail(e));
-    // Any worker that leads already says so.
     void this.call("hello", {}).catch(() => {});
-    this.#channel.postMessage({ from: this.#id, id: 0, op: "hello", args: {} } satisfies Call);
   }
 
   /** Runs the database in a worker of this tab's until the client ends. */
@@ -135,11 +142,12 @@ export class Tabs implements Host {
     this.#leader = leader;
     for (const [id, waiting] of [...this.#calls]) {
       if (!waiting.taken || again(waiting.call)) {
+        if (waiting.taken && waiting.call.op === "query") waiting.call.args = { ...waiting.call.args, again: true };
         waiting.taken = false;
         this.#channel.postMessage({ ...waiting.call, to: leader });
       } else {
         this.#calls.delete(id);
-        waiting.reject(new ConnectionError("CONNECTION_CLOSED", "The tab that ran the database closed before it answered: whether the statement ran is unknown"));
+        waiting.reject(unknown());
       }
     }
   }

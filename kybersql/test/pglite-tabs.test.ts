@@ -1,58 +1,15 @@
-// Several tabs on one database: the election, the worker that runs it and the channel between them, as a browser
-// has them, on Node's own BroadcastChannel and Web Locks, with a worker thread for the worker. A tab here is a
-// client; IndexedDB is a directory.
+// Several tabs on one database: the election, the worker that runs it and the channel between them (pglite-browser.ts).
 import assert from "node:assert/strict";
-import { Worker as Thread } from "node:worker_threads";
-import type { PgliteSql } from "../src/pglite/index.ts";
+import { mock } from "node:test";
+import { deferred } from "../src/pglite/sql.ts";
 import { sleep } from "./helpers.ts";
-import { list, titles, until, type World, worldOf } from "./pglite-server.ts";
+import { tabs, threads } from "./pglite-browser.ts";
+import { list, titles, until, worldOf } from "./pglite-server.ts";
 
 const { live, dir } = await worldOf("kyber_test_pglite_tabs");
 
-const threads = new Set<WebWorker>();
-/** A web worker, by what the client uses of one. */
-class WebWorker {
-  onmessage: ((e: { data: unknown }) => void) | null = null;
-  onerror: ((e: Error) => void) | null = null;
-  readonly #thread: Thread;
-  constructor(url: URL) {
-    const entry = new URL(url.href.replace(/\.js$/, ".ts"));
-    this.#thread = new Thread(
-      `const { parentPort } = require("node:worker_threads");
-       const early = []; let on;
-       globalThis.self = globalThis;
-       globalThis.postMessage = (m) => parentPort.postMessage(m);
-       Object.defineProperty(globalThis, "onmessage", { configurable: true, set(f) { on = f; for (const m of early.splice(0)) f({ data: m }); }, get: () => on });
-       parentPort.on("message", (data) => on ? on({ data }) : early.push(data));
-       import(${JSON.stringify(entry.href)});`,
-      { eval: true },
-    );
-    this.#thread.on("message", (data) => this.onmessage?.({ data }));
-    this.#thread.on("error", (e) => this.onerror?.(e as Error));
-    threads.add(this);
-  }
-  postMessage(message: unknown): void {
-    this.#thread.postMessage(message);
-  }
-  terminate(): void {
-    threads.delete(this);
-    void this.#thread.terminate();
-  }
-}
-
-async function tabs(w: World, run: (tab: () => PgliteSql) => Promise<void>): Promise<void> {
-  const dataDir = dir();
-  Object.assign(globalThis, { location: { href: w.url }, Worker: WebWorker });
-  try {
-    await run(() => w.device("ada", { dataDir }));
-  } finally {
-    delete (globalThis as any).location;
-    delete (globalThis as any).Worker;
-  }
-}
-
 live("tabs share one database, see each other's writes, and outlive the one that ran it", (w) =>
-  tabs(w, async (tab) => {
+  tabs(w, dir(), async (tab) => {
     const [one, two] = [tab(), tab()];
     const id = await list(one);
     await one`insert into todos ${one({ list_id: id, title: "from one" })}`;
@@ -76,8 +33,55 @@ live("tabs share one database, see each other's writes, and outlive the one that
     await until("no worker is left", () => threads.size === 0);
   }));
 
+live("a tab that goes while it waits to begin a transaction leaves the others to go on", (w) =>
+  tabs(w, dir(), async (tab) => {
+    const [one, two] = [tab(), tab()];
+    const id = await list(one);
+    await two`select from lists`;
+    const go = deferred();
+    const first = one.begin(async (tx) => (await tx`insert into todos ${tx({ list_id: id, title: "kept" })}`, await go.promise));
+    await sleep(100);
+    const waits = assert.rejects(two.begin(() => assert.fail("it had ended")), { code: "CONNECTION_ENDED" });
+    await sleep(100);
+    await two.end();
+    await waits;
+    go.resolve();
+    await first;
+    assert.deepEqual(await Promise.race([titles(one), sleep(5000)]), ["kept"]);
+  }));
+
+live("a tab whose own lock is slow to come is not taken for one that has gone", (w) =>
+  tabs(w, dir(), async (tab) => {
+    const one = tab();
+    const id = await list(one);
+    const { locks } = navigator;
+    const request: any = locks.request;
+    const slow = mock.method(locks, "request", async (...args: any[]) => (await sleep(200), request.apply(locks, args)));
+    const two = tab();
+    await two.begin(async (tx) => void (await tx`insert into todos ${tx({ list_id: id, title: "two's" })}`)).finally(() => slow.mock.restore());
+    assert.deepEqual(await titles(one), ["two's"]);
+  }));
+
+live("a read whose answer is lost with its tab is asked again, and what it writes is written once", (w) =>
+  tabs(w, dir(), async (tab) => {
+    const [one, two] = [tab(), tab()];
+    await one.sync();
+    await one.unsafe("create table notes (n int); create function note() returns int language sql as 'insert into notes values (1) returning n'");
+    await two`select 1`;
+    for (const worker of threads) worker.mute();
+    const read = two`select count(*)::int as n from notes where ${true}`;
+    const plain = two.unsafe<{ n: number }[]>("select 2 as n");
+    const lost = { name: "ConnectionError", code: "CONNECTION_CLOSED" };
+    const writes = [two`select note()`, two.unsafe("select 1; insert into notes values (1)")].map((q) => assert.rejects(q.execute(), lost));
+    await Promise.race([Promise.all([read, plain]), sleep(500)]);
+    await one.end();
+    await Promise.all(writes);
+    assert.deepEqual([(await read)[0]!.n, (await plain)[0]!.n], [2, 2]);
+    assert.equal((await two`select from notes`).length, 2);
+  }));
+
 live("forget() in one tab is answered there, ends the others, and leaves nothing for the next", (w) =>
-  tabs(w, async (tab) => {
+  tabs(w, dir(), async (tab) => {
     const [one, two] = [tab(), tab()];
     await list(one);
     await two`select from lists`;
