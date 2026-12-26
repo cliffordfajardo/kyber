@@ -207,7 +207,7 @@ live("a user has so many devices, and a request so many writes, each what it sho
   await w.sql`insert into kybersql.devices (id, owner, seq, seen) select gen_random_uuid(), ${ADA}, 1, now() - interval '1 day' from generate_series(1, 1200)`;
   assert.deepEqual(new Set(await Promise.all(Array.from({ length: 40 }, async () => (await post({ writes: [{ seq: 1, changes: [] }] })).status))), new Set([200]));
   assert.ok((await w.sql`select from kybersql.devices where owner = ${ADA}`).length <= 1000 + 40);
-  assert.equal((await post({ writes: Array.from({ length: 1001 }, (_, i) => ({ seq: i + 1, changes: [] })) })).status, 413);
+  assert.equal((await post({ writes: Array.from({ length: 101 }, (_, i) => ({ seq: i + 1, changes: [] })) })).status, 413);
   for (const change of [{ table: { toString: 1 }, kind: "insert", key: {} }, { table, kind: 1, key: {} }]) assert.equal((await post({ writes: [{ seq: 1, changes: [change] }] })).status, 400);
   for (const n of [{ valueOf: 1 }, "5", -1, 1.5]) assert.equal((await post({ writes: [], ids: { [table]: { id: n } } })).status, 400);
 });

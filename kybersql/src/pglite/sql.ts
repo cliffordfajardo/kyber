@@ -3,6 +3,7 @@
 // `` sql`…` `` the same statement is written again here, from its src/build.js and src/types.js at the
 // version package.json pins; test/pglite-sql.test.ts holds the two together.
 import type { AdaptedQuery } from "../adapted.ts";
+import { parseArray } from "../values.ts";
 import type { RawResult } from "./engine.ts";
 import type { LocalLiveQuery } from "./index.ts";
 
@@ -173,26 +174,30 @@ function part(before: string, x: unknown, o: Bound[], after = ""): string {
 }
 
 /** What in a text holds no words of its statement: comments, of which the start alone is here, strings, quoted names and dollar quotes. */
-const OPAQUE = /--[^\n\r]*|\/\*|(?<![\w$])e'(?:\\[^]|''|[^'\\])*'|'(?:''|[^'])*'|"(?:""|[^"])*"|(?<![\w$])\$(\w*)\$[^]*?\$\1\$/gi;
+const OPAQUE = /--[^\n\r]*|\/\*|(?<![\w$])e'(?:\\[^]|''|[^'\\])*'|'(?:''|[^'])*'|"(?:""|[^"])*"|(?<![\w$])\$((?:[a-z_]\w*)?)\$[^]*?\$\1\$/gi;
 
-/** A text with a space for each of those. */
-function bare(text: string): string {
+/** A text with something else for each of those, and for what is between them. */
+export function rewritten(text: string, opaque: (piece: string) => string, words = (piece: string) => piece): string {
   let [out, from] = ["", 0];
   for (let m; (OPAQUE.lastIndex = from), (m = OPAQUE.exec(text)); ) {
-    out += `${text.slice(from, m.index)} `;
+    out += words(text.slice(from, m.index));
     from = OPAQUE.lastIndex;
-    if (m[0] !== "/*") continue;
-    // Postgres's comments nest.
-    const edge = /\/\*|\*\//g;
-    edge.lastIndex = from;
-    for (let depth = 1; depth; from = edge.lastIndex) {
-      const at = edge.exec(text);
-      if (!at) return out;
-      depth += at[0] === "/*" ? 1 : -1;
+    if (m[0] === "/*") {
+      // Postgres's comments nest.
+      const edge = /\/\*|\*\//g;
+      edge.lastIndex = from;
+      for (let depth = 1; depth; from = edge.lastIndex) {
+        const at = edge.exec(text);
+        if (!at) return out + opaque(text.slice(m.index));
+        depth += at[0] === "/*" ? 1 : -1;
+      }
     }
+    out += opaque(text.slice(m.index, from));
   }
-  return out + text.slice(from);
+  return out + words(text.slice(from));
 }
+/** A text's words alone. */
+export const bare = (text: string): string => rewritten(text, () => " ");
 
 const ENDS = /^\s*(commit|end|abort|prepare\s+transaction|rollback(?!(\s+(work|transaction))?\s+to\b))\b/i;
 const BEGINS_OR_ENDS = new RegExp(`${ENDS.source}|^\\s*(begin|start\\s+transaction)\\b`, "i");
@@ -331,7 +336,12 @@ function previous(sql: string, i: number): string {
   return sql.slice(i + 1, end).toLowerCase();
 }
 
-export const escape = (name: string): string => `"${name.replaceAll('"', '""').replaceAll(".", '"."')}"`;
+/** A name as SQL. */
+export const quote = (name: string): string => `"${name.replaceAll('"', '""')}"`;
+/** A string as SQL. */
+export const literal = (text: string): string => `'${text.replaceAll("'", "''")}'`;
+/** A name of the app's, which can say its schema or its table before a dot. */
+const escape = (name: string): string => name.split(".").map(quote).join(".");
 
 // ---------------------------------------------------------------------------------------------
 // Values.
@@ -430,30 +440,4 @@ function moment(x: string): unknown {
   date.setUTCHours(n(4), n(5), n(6), ms);
   if (m[8]) date.setTime(date.getTime() - (m[8] === "-" ? -1 : 1) * ((n(9) * 60 + n(10)) * 60 + n(11)) * 1000);
   return date;
-}
-
-export function parseArray(x: string, each: (x: string) => unknown, by = ","): unknown[] {
-  let i = x[0] === "[" ? x.indexOf("=") + 1 : 0;
-  const level = (): unknown[] => {
-    const xs: unknown[] = [];
-    i++;
-    while (i < x.length && x[i] !== "}") {
-      if (x[i] === "{") xs.push(level());
-      else if (x[i] === '"') {
-        let s = "";
-        for (i++; x[i] !== '"'; i++) s += x[i] === "\\" ? x[++i] : x[i];
-        i++;
-        xs.push(each(s));
-      } else {
-        const start = i;
-        while (x[i] !== by && x[i] !== "}") i++;
-        const s = x.slice(start, i);
-        xs.push(s === "NULL" ? null : each(s));
-      }
-      if (x[i] === by) i++;
-    }
-    i++;
-    return xs;
-  };
-  return level();
 }

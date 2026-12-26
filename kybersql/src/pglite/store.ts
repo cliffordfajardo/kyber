@@ -7,11 +7,11 @@
 // the server says anything, `restore()` puts the base back, the server's changes go in, and `replay()`
 // takes a new base and makes the outbox's writes over it again. All of that is one transaction, so
 // nobody reads a state in between.
-import { type ColumnShape, type Made, type Shape, type TableShape } from "./wire.ts";
+import { literal, quote } from "./sql.ts";
+import type { ColumnShape, Shape, TableShape } from "./wire.ts";
 
-export const quote = (name: string) => `"${name.replaceAll('"', '""')}"`;
-export const literal = (text: string) => `'${text.replaceAll("'", "''")}'`;
-const named = (t: TableShape) => `${quote(t.schema)}.${quote(t.name)}`;
+/** A table's name as SQL. */
+export const named = (t: Pick<TableShape, "schema" | "name">) => `${quote(t.schema)}.${quote(t.name)}`;
 
 export const STORE = `
 create schema if not exists kybersql;
@@ -130,13 +130,15 @@ function column(t: TableShape, c: ColumnShape): string {
   return `${quote(c.name)} ${type}${value}${c.notNull && !c.later && c.generated === undefined ? " not null" : ""}`;
 }
 
+export const createEnum = (e: Shape["enums"][number]) => `create type ${quote(e.schema)}.${quote(e.name)} as enum (${e.labels.map(literal).join(", ")})`;
+
 /** What the server's tables need here before they are made: schemas, extensions and enums. */
 export function typesOf(shape: Shape): string[] {
   const schemas = new Set([...shape.extensions, ...shape.enums, ...shape.tables, ...shape.made].map((x) => x.schema));
   return [
     ...[...schemas].map((s) => `create schema if not exists ${quote(s)}`),
     ...shape.extensions.map((e) => `create extension if not exists ${quote(e.name)} schema ${quote(e.schema)}`),
-    ...shape.enums.map((e) => `create type ${quote(e.schema)}.${quote(e.name)} as enum (${e.labels.map(literal).join(", ")})`),
+    ...shape.enums.map(createEnum),
   ];
 }
 
@@ -317,9 +319,6 @@ const asking = (t: TableShape, i: number, sent: ColumnShape[]) => {
   ];
 };
 
-/** What makes one of the app's own: each way to try, the best first. */
-export const waysOf = (made: Made): string[] => (made.or === undefined ? [made.sql] : [made.sql, made.or]);
-
 /** Takes everything here away, the app's own tables with it: the next to open this database is someone else. */
 export const CLEAR = `do $$ declare s text; begin
   for s in select nspname from pg_namespace where nspname !~ '^pg_' and nspname <> 'information_schema' loop execute format('drop schema %I cascade', s); end loop;
@@ -345,4 +344,3 @@ export const insertRows = (t: TableShape) => {
 /** `$1` a JSON array of keys, each a `text[]` as text. */
 export const deleteRows = (t: TableShape) => `delete from ${named(t)} t using jsonb_array_elements_text($1::text::jsonb) r(k) where ${matches(t, (_, i) => `(r.k::text[])[${i + 1}]`)}`;
 export const emptyTable = (t: TableShape) => `delete from ${named(t)}`;
-export const tableOf = (t: TableShape) => named(t);

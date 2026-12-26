@@ -18,8 +18,9 @@ import type { Sql, TransactionSql } from "../compat.ts";
 import { type Deadline, type LiveBatch, type LiveQuery, type RowEvent, tap } from "../live.ts";
 import type { NodeResponse } from "../serve.ts";
 import { unref } from "../timers.ts";
-import { quote, renumbered, type Served, served, type ServedTable, type Synced } from "./shape.ts";
-import { createTable, literal } from "./store.ts";
+import { renumbered, type Served, served, type ServedTable, type Synced } from "./shape.ts";
+import { quote } from "./sql.ts";
+import { createEnum, createTable } from "./store.ts";
 import { type Answer, type Answers, type Change, DEVICE, type Down, type Refusal, SHAPE, STREAM, type Text, type Up, USER, type Write, WRITES } from "./wire.ts";
 
 export type { Synced, SyncedTable } from "./shape.ts";
@@ -28,30 +29,30 @@ export interface SyncTablesOptions {
   /** `sql.as(identity)`, as whom every read and write runs, or `sql` itself where no table has row-level security. */
   client: ServeClient;
   /**
-   * Whom the request is of, from its session, as the browser names them in `postgres(url, { pglite: { user } })`. A device
+   * Whom the request is of, from its session, as the browser names them in `postgres(url, { pglite: { user } })`. A browser
    * that holds another's rows is turned away, so what one user wrote offline never goes out as the next.
    */
   user: string;
   /**
-   * The tables a device holds, to read: `["todos"]`. What a user may write of one is said with it:
+   * The tables a browser holds, to read: `["todos"]`. What a user may write of one is said with it:
    * `{ todos: { writable: ["title", "done"], deletable: true } }`. A view on them is named beside them.
    */
   tables: Synced;
   /**
-   * The functions of yours a device has too, by name. Triggers whose function is named run there, before the server's do.
+   * The functions of yours a browser has too, by name. Triggers whose function is named run there, before the server's do.
    * What one says is then every user's to read.
    */
   functions?: readonly string[];
   /**
-   * What becomes of a write to a column that changed since the device read it. `overwrite`, the
-   * default: the last to reach the server wins, and the device's `onConflict` hears what it replaced.
-   * `refuse`: its whole transaction is refused, and undone on the device. Columns the write did not
+   * What becomes of a write to a column that changed since the browser read it. `overwrite`, the
+   * default: the last to reach the server wins, and the browser's `onConflict` hears what it replaced.
+   * `refuse`: its whole transaction is refused, and undone in the browser. Columns the write did not
    * touch are never a conflict.
    */
   conflict?: "overwrite" | "refuse";
   /** Sends at most one change per this many milliseconds, each the net of every commit since the last. */
   throttle?: number;
-  /** When the stream ends, as for `watch()`: a JWT's `exp` as it is. A device asks again by itself, every quarter of an hour without it. */
+  /** When the stream ends, as for `watch()`: a JWT's `exp` as it is. A browser asks again by itself, every quarter of an hour without it. */
   expiresAt?: Deadline;
   /** Hears why a stream ended after it began, or why a Node request failed. Without it, the process is warned. */
   onError?: (error: unknown) => void;
@@ -147,15 +148,15 @@ function decoded(header: string): string {
 /** The answer to a POST, or to a request turned away; nothing for a stream, which has begun. */
 async function handle(asked: Asked, root: Sql, user: Sql, options: SyncTablesOptions, open: () => Outlet): Promise<{ status: number; body: string } | undefined> {
   try {
-    if (asked.method !== "GET" && asked.method !== "POST") throw new Refused(405, "A device reads with GET and writes with POST");
+    if (asked.method !== "GET" && asked.method !== "POST") throw new Refused(405, "A browser reads with GET and writes with POST");
     const device = { id: asked.header(DEVICE) ?? "", owner: decoded(asked.header(USER) ?? "") };
     if (!/^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/.test(device.id)) throw new Refused(400, "This route answers postgres(url) from kybersql/pglite");
-    if (!device.owner) throw new Refused(403, "This device names no user: postgres(url, { pglite: { user } })");
-    if (device.owner !== options.user) throw new Refused(403, "This device holds another user's rows: postgres(url, { pglite: { user } }) and syncTables() name different users");
+    if (!device.owner) throw new Refused(403, "This browser names no user: postgres(url, { pglite: { user } })");
+    if (device.owner !== options.user) throw new Refused(403, "This browser holds another user's rows: postgres(url, { pglite: { user } }) and syncTables() name different users");
     if (asked.method === "POST") {
       const up = await asked.body();
-      if (!isUp(up)) throw new Refused(400, "A POST carries a device's writes, each a number and its changes");
-      if (up.writes.length > WRITES) throw new Refused(413, `A device sends at most ${WRITES} writes at once`);
+      if (!isUp(up)) throw new Refused(400, "A POST carries a browser's writes, each a number and its changes");
+      if (up.writes.length > WRITES) throw new Refused(413, `A browser sends at most ${WRITES} writes at once`);
       return { status: 200, body: JSON.stringify(await take(root, user, device, up, options)) };
     }
     await stream(root, user, device, asked.header(SHAPE), asked.header("last-event-id"), options, open);
@@ -170,7 +171,7 @@ async function read(body: AsyncIterable<Uint8Array> | Iterable<Uint8Array>): Pro
   const chunks: Uint8Array[] = [];
   let size = 0;
   for await (const chunk of body) {
-    if ((size += chunk.byteLength) > BODY_BYTES) throw new Refused(413, `A device sends at most ${BODY_BYTES} bytes at once`);
+    if ((size += chunk.byteLength) > BODY_BYTES) throw new Refused(413, `A browser sends at most ${BODY_BYTES} bytes at once`);
     chunks.push(chunk);
   }
   try {
@@ -230,7 +231,7 @@ async function register(root: Sql, device: Device): Promise<number> {
   const added = await root.unsafe("insert into kybersql.devices (id, owner) values ($1, $2) on conflict (id) do nothing returning 1", [device.id, device.owner]);
   if (added.length) return await root.unsafe(FORGET, [device.owner, device.id]), 0;
   const [row] = (await root.unsafe("select owner, seq::text from kybersql.devices where id = $1", [device.id]).values()) as unknown as string[][];
-  if (row && row[0] !== device.owner) throw new Refused(403, "This device holds another user's rows");
+  if (row && row[0] !== device.owner) throw new Refused(403, "This browser holds another user's rows");
   return Number(row?.[1] ?? 0);
 }
 
@@ -377,8 +378,7 @@ async function stream(root: Sql, user: Sql, device: Device, has: string | undefi
       size = text.length;
       send("shape", text);
     }
-    if (has === shape.hash && have === String(tag)) send("same", {});
-    else {
+    if (has !== shape.hash || have !== String(tag)) {
       const rows = `{"put":[${live.data.map(put).join(",")}],"tag":"${tag}"}`;
       size += rows.length;
       send("rows", rows);
@@ -476,7 +476,7 @@ async function take(root: Sql, user: Sql, device: Device, up: Up, options: SyncT
   return { seq: Number(row![0]), answers, ...(up.ids && { ids: await idsFor(root, device, byId, up.ids) }), ...(retry && { retry }) };
 }
 
-/** A device sends at most 100 writes at once and nothing more until it has heard, so older answers are heard ones: they are kept for the later writes that need theirs. */
+/** A device sends its writes a few at once and nothing more until it has heard, so older answers are heard ones: they are kept for the later writes that need theirs. */
 const ANSWERS_KEPT = 1000;
 /** Moves the device past a write and keeps what there is to say of it, for a device that does not hear and asks again. */
 const ANSWER = `update kybersql.devices set seq = greatest(seq, $2::text::bigint), seen = now(),
@@ -507,7 +507,7 @@ async function use(tx: TransactionSql, device: Device, tables: ReadonlyMap<strin
     }
   }
   for (const [sequence, { table, column, ids }] of used)
-    if (!ids.every((id) => /^-?\d{1,18}$/.test(id)) || !(await tx.unsafe(USE, [device.id, sequence, `{${ids}}`])).length) throw new Refusing("42501", "the server gave this device no such id", table.id, column);
+    if (!ids.every((id) => /^-?\d{1,18}$/.test(id)) || !(await tx.unsafe(USE, [device.id, sequence, `{${ids}}`])).length) throw new Refusing("42501", "the server gave this browser no such id", table.id, column);
 }
 
 async function takeOne(user: Sql, tables: ReadonlyMap<string, ServedTable>, device: Device, write: Write, strict: boolean): Promise<void> {
@@ -654,7 +654,7 @@ export async function inspectSync({ client, tables, functions }: Given): Promise
   const shape = await from.shape();
   return {
     tables: Object.fromEntries(from.tables.map((t) => [t.id, { reads: t.columns.map((c) => c.name), writes: [...t.writable], deletes: t.deletable, public: t.public }])),
-    sql: [...shape.enums.map((e) => `create type ${quote(e.schema)}.${quote(e.name)} as enum (${e.labels.map(literal).join(", ")})`), ...shape.made.map((m) => m.or ?? m.sql), ...shape.tables.map(createTable), ...shape.also, ...shape.triggers],
+    sql: [...shape.enums.map(createEnum), ...shape.made.map((m) => m.or ?? m.sql), ...shape.tables.map(createTable), ...shape.also, ...shape.triggers],
   };
 }
 
@@ -723,5 +723,5 @@ function fetchOutlet(signal: AbortSignal): [Outlet, ReadableStream<Uint8Array>] 
 
 function tell(error: unknown, { onError }: SyncTablesOptions): void {
   if (onError) queueMicrotask(() => onError(error));
-  else process.emitWarning(`A device's sync ended: ${error instanceof Error ? error.message : String(error)}`, "KyberWarning");
+  else process.emitWarning(`A browser's sync ended: ${error instanceof Error ? error.message : String(error)}`, "KyberWarning");
 }

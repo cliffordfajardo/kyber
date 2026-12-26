@@ -1,4 +1,5 @@
-// What `syncTables()` (server.ts) and a device's Postgres (index.ts) say to each other. A GET is answered with
+// What `syncTables()` (server.ts) and a device's Postgres (index.ts) say to each other. A device is one user's
+// Postgres in one browser: its tabs share it, and another user of that browser has another. A GET is answered with
 // server-sent events, `Down`; a POST carries `Up` and is answered with `Answers`. Every value of a row
 // is the text Postgres printed for it, so none passes through a JavaScript number or Date.
 
@@ -75,15 +76,13 @@ type Put = [table: string, key: string, row: Text[]];
 export interface Down {
   /** First where the device's tables are not these: every row it holds goes with its tables. */
   shape: Shape;
-  /** Every row the user may read. `tag` names this result. */
+  /** Every row the user may read, unless the device already holds this result, which `tag` names. */
   rows: { put: Put[]; tag: string };
-  /** The device already holds the result: it named it by its tag. */
-  same: Record<string, never>;
   /** One commit's changes, whichever tables they are in, or several's. */
   changes: { put: Put[]; gone: Gone[]; tag: string };
   /** Every change the device's writes made, up to this one, has been sent. */
   ack: { seq: number };
-  error: { code: string; message?: string };
+  error: { code: string };
 }
 
 /** What one local transaction did to one row. */
@@ -145,5 +144,5 @@ export const SHAPE = "kybersql-shape";
 
 /** How long a stream lasts before the device is to ask again, so that a route hears again who is asking. */
 export const STREAM = { ms: 15 * 60_000 };
-/** How many writes a device may send at once. */
-export const WRITES = 1000;
+/** How many writes a device sends at once. */
+export const WRITES = 100;

@@ -1,16 +1,14 @@
-// What of the app's own SQL a device is sent: the functions and views the route names, and what those need.
+// What of the app's own SQL a browser is sent: the functions and views the route names, and what those need.
 //
 // Nothing of it goes unasked. Its text can say what a user is not to know, and Postgres cannot say what a
 // function's body reads: the app can, by naming it.
 import type { Sql } from "../compat.ts";
+import { bare, rewritten } from "./sql.ts";
 import type { Made } from "./wire.ts";
 
-const STRINGS = String.raw`\be'(?:[^'\\]|''|\\[^])*'|'(?:[^']|'')*'|(\$(?:[a-z_]\w*)?\$)[^]*?\1|--.*|/\*[^]*?\*/`;
-/** SQL without what its strings and comments say. */
-const bare = (sql: string) => sql.replace(new RegExp(STRINGS, "gi"), " ");
 const SESSION = /(?<!\.)\buser\b|\b(current_setting|current_user|session_user|current_role|current_catalog|current_database|current_schema|inet_client_addr|pg_backend_pid|txid_current|pg_current_xact_id)\b/i;
-/** Whether SQL reads the session, which on a device is nobody's. A string that says so, or a column of the name, does not. */
-export const readsSession = (sql: string) => SESSION.test(bare(sql).replace(/"(?:[^"]|"")*"/g, " "));
+/** Whether SQL reads the session, which in a browser is nobody's. A string that says so, or a column of the name, does not. */
+export const readsSession = (sql: string) => SESSION.test(bare(sql));
 
 const LIBRARY = `with app as (select oid, nspname from pg_namespace where nspname !~ '^pg_' and nspname not in ('information_schema', 'kyber', 'kybersql'))
 select json_build_object(
@@ -53,7 +51,7 @@ interface Library {
 }
 
 export interface Carried {
-  /** The functions a device has, by oid. */
+  /** The functions a browser has, by oid. */
   readonly functions: ReadonlySet<string>;
   /** Those of them that read the session, themselves or by another they name. */
   readonly session: ReadonlySet<string>;
@@ -72,10 +70,12 @@ export function refuse(code: string, message: string): Error {
 
 /** Whether SQL has the name in it. */
 const mentions = (sql: string, word: string) => new RegExp(`(?<!\\w)${word.replace(/\W/g, "\\$&")}(?!\\w)`, "i").test(sql);
+/** SQL without what its strings and comments say. A quoted name is still one of its words. */
+const spoken = (sql: string) => rewritten(sql, (piece) => (piece[0] === '"' ? piece : " "));
 /** A function's SQL with its body's own strings and comments gone, and not its body as one of them. */
-const code = (f: { sql: string | null; body: string }) => (f.body ? `${bare(f.sql!.replace(f.body, () => ""))}\n${bare(f.body)}` : bare(f.sql!));
+const code = (f: { sql: string | null; body: string }) => (f.body ? `${spoken(f.sql!.replace(f.body, () => ""))}\n${spoken(f.body)}` : spoken(f.sql!));
 
-/** Reads what the route names. `columns` is what a device has of each table, by its oid, and `domains` what those columns are of. */
+/** Reads what the route names. `columns` is what a browser has of each table, by its oid, and `domains` what those columns are of. */
 export async function carried(user: Sql, columns: ReadonlyMap<string, ReadonlySet<string>>, functions: readonly string[], views: readonly string[], domains: ReadonlySet<string>): Promise<Carried> {
   const array = (list: Iterable<string>) => `{${[...list].map((x) => JSON.stringify(x)).join(",")}}`;
   const [[text]] = (await user.unsafe(LIBRARY, [array(columns.keys()), array(new Set(functions)), array(views)]).values()) as unknown as [[string]];
@@ -85,7 +85,7 @@ export async function carried(user: Sql, columns: ReadonlyMap<string, ReadonlySe
     const found = library.functions.filter((f) => f.name === name);
     if (!found.length) throw refuse("42883", `there is no function ${name}, or its schema is not on this user's search_path`);
     for (const f of found) {
-      if (f.extension) throw refuse("0A000", `${name} is an extension's, which a device has with the extension: postgres(url, { pglite: { extensions } })`);
+      if (f.extension) throw refuse("0A000", `${name} is an extension's, which a browser has with the extension: postgres(url, { pglite: { extensions } })`);
       if (f.sql === null || !["sql", "plpgsql"].includes(f.language)) throw refuse("0A000", `${name} cannot run in a browser, which runs functions and procedures in SQL and PL/pgSQL`);
       if (f.definer) throw refuse("42501", `${name} is security definer: it does what its user may not, so it stays on the server. Take it out of functions`);
       if (!f.trigger && !f.runs) throw refuse("42501", `${name} is not one this user may run`);
@@ -127,7 +127,7 @@ export async function carried(user: Sql, columns: ReadonlyMap<string, ReadonlySe
   };
 }
 
-/** A trigger's function that leaves the row as it is where it needs what is not on the device, a value only the server has among that: the server's own is still to see it. */
+/** A trigger's function that leaves the row as it is where it needs what is not in the browser, a value only the server has among that: the server's own is still to see it. */
 function yielding(sql: string, body: string): string {
   const at = sql.lastIndexOf(body);
   if (!body || at < 0) return sql;

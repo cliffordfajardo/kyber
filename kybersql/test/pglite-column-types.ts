@@ -39,4 +39,4 @@ export async function columnTypesOf(w: World) {
 
 /** The parts of an error that must be the same on both sides. Drizzle keeps Postgres's code on `cause`. */
 /** A device's error goes on to say why what the server has may not be there. */
-export const caught = (e: any) => ({ name: e.name, message: e.message.replace(/ on this device: .*/, ""), code: e.code ?? e.cause?.code });
+export const caught = (e: any) => ({ name: e.name, message: e.message.replace(/ in this browser: .*/, ""), code: e.code ?? e.cause?.code });

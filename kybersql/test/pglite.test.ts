@@ -271,7 +271,7 @@ live("a device that missed nothing is sent nothing again", async (w) => {
     abort.abort();
     return new TextDecoder().decode(value).split("\n")[0];
   };
-  assert.equal(await first(device!.tag), "event: same");
+  assert.equal(await first(device!.tag), "event: ack");
   assert.equal(await first("other"), "event: rows");
   await w.sql`update lists set title = 'changed'`;
   assert.equal(await first(device!.tag), "event: rows");

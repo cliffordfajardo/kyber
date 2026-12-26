@@ -13,7 +13,7 @@ import type { Helper } from "postgres";
 import { type AdaptedList, type AdaptedQuery, type AdaptedResult, adaptedProps, adaptedQuery } from "../adapted.ts";
 import { diff } from "../diff.ts";
 import type { LiveBatch, LiveEvent, LiveQuery, LiveQueryOptions, LiveStatus, SyncOptions, WatchHandlers } from "../live.ts";
-import { Engine, type EngineEvent, type RawChange, type RawResult, type SyncStatus } from "./engine.ts";
+import { Engine, type EngineEvent, type RawChange, type RawResult, type SyncStatus, type Typed } from "./engine.ts";
 import { asked, Builder, type Built, build, type Connection, connection, ConnectionError, controls, generic, Identifier, isTemplate, Join, JOIN, keyOf, Parameter, type Raw, reader, type Template } from "./sql.ts";
 import { type Host, Tabs } from "./tabs.ts";
 import type { Text } from "./wire.ts";
@@ -23,7 +23,7 @@ export type { SyncStatus } from "./engine.ts";
 export type { LiveBatch, LiveEvent, LiveStatus, SyncOptions } from "../live.ts";
 export type { Helper } from "postgres";
 
-/** What the Postgres on the device needs, and one of a server's does not: every option here is new, whatever postgres.js calls by the same name. */
+/** What the Postgres in the browser needs, and one of a server's does not: every option here is new, whatever postgres.js calls by the same name. */
 export interface PgliteOptions {
   /**
    * Whose rows these are: the id that `syncTables()` is given as `user` on the server. Each user of a browser has a database of
@@ -38,17 +38,17 @@ export interface PgliteOptions {
   credentials?: "include" | "same-origin" | "omit";
   /** Where PGlite keeps the database: IndexedDB under a name of the URL's and the user's in a browser, memory elsewhere. A path keeps it on disk in Node. */
   dataDir?: string;
-  /** How long a query waits, in milliseconds, on a device that has never been synced, before it rejects: 30 seconds by default. Once it has been, none waits for the network. */
+  /** How long a query waits, in milliseconds, in a browser that has never been synced, before it rejects: 30 seconds by default. Once it has been, none waits for the network. */
   initialSyncTimeout?: number;
   /** Called with each change of `sql.status`. */
   onStatus?: (status: SyncStatus) => void;
   /**
    * Called with a write the server refused, which has been undone here. Told once, in whichever tabs are
-   * open. The device keeps it until this has returned, or resolved: one refused while no tab was open, or
+   * open. The browser keeps it until this has returned, or resolved: one refused while no tab was open, or
    * none had this handler, is told when one next has.
    */
   onRefused?: (refused: RefusedWrite) => void;
-  /** Called where a write of this device's went over a change someone else had made to the same column of the same row. */
+  /** Called where a write of this browser's went over a change someone else had made to the same column of the same row. */
   onConflict?: (conflict: Conflict) => void;
 }
 
@@ -92,7 +92,7 @@ export interface RefusedWrite {
 export interface Conflict {
   table: string;
   key: Record<string, unknown>;
-  /** Each column this device's value replaced someone else's in. */
+  /** Each column this browser's value replaced someone else's in. */
   columns: Record<string, { mine: unknown; theirs: unknown }>;
 }
 
@@ -177,7 +177,7 @@ interface Helpers {
 /** A transaction's result, its promises awaited where it is a list of them, as kybersql's is. */
 type Unwrapped<T> = T extends readonly any[] ? { -readonly [K in keyof T]: Awaited<T[K]> } : T;
 
-/** A transaction, of this client or of kybersql's. The server makes a device's one of its own. */
+/** A transaction, of this client or of kybersql's. The server makes a browser's one of its own. */
 export interface TransactionSql extends Tag, Helpers {
   /** Undoes what `run` did, and no more, when it throws. */
   savepoint<T>(run: (sql: TransactionSql) => T | Promise<T>): Promise<Unwrapped<T>>;
@@ -194,13 +194,13 @@ export interface TransactionSql extends Tag, Helpers {
 
 /**
  * What `sql` does on the server and in the browser alike: kybersql's client is one of these, and so is this
- * module's, so a function that takes it runs on both. What only a device has is in `PgliteSql`.
+ * module's, so a function that takes it runs on both. What only a browser has is in `PgliteSql`.
  */
 export interface Sql extends LiveTag, Tag, Helpers, AsyncDisposable {
   unsafe<T extends Rows = Row[]>(query: string, parameters?: Params): PendingQuery<T>;
   /**
    * Runs `run` in a transaction, committed when it resolves and rolled back when it throws. The server
-   * takes it or refuses it whole. The device has one connection: use the `sql` it is given, since the
+   * takes it or refuses it whole. The browser has one connection: use the `sql` it is given, since the
    * outer one waits for the transaction to end.
    */
   begin<T>(run: (sql: TransactionSql) => T | Promise<T>): Promise<Unwrapped<T>>;
@@ -214,26 +214,26 @@ export interface Sql extends LiveTag, Tag, Helpers, AsyncDisposable {
   watch<T extends Rows = Row[]>(query: string, options: WatchOptions<T>): Promise<LocalLiveQuery<T>>;
   /** An ORM's query, live, its rows as the ORM returns them: `sql.watch(live(db.select().from(todos)))`, with `live` from kybersql/drizzle or kybersql/kysely. */
   watch<Q extends AdaptedQuery>(query: Q, options?: WatchOptions<AdaptedResult<Q>, AdaptedList<Q>>): Promise<LocalLiveQuery<AdaptedResult<Q>, AdaptedList<Q>>>;
-  /** Closes the client. What a device has not sent stays there, and goes when it is next opened. */
+  /** Closes the client. What a browser has not sent stays there, and goes when it is next opened. */
   end(): Promise<void>;
 }
 
-/** What `postgres()` returns: `Sql`, and what only a device has. */
+/** What `postgres()` returns: `Sql`, and what only a browser has. */
 export interface PgliteSql extends Sql {
   /**
    * Resolves once every write made here before the call has reached the server or been refused, and
    * every commit the server had by then is here. Rejects after `timeout` milliseconds, 10,000 by default.
    */
   sync(options?: SyncOptions): Promise<void>;
-  /** Whether the device follows the server, and what it has yet to send. */
+  /** Whether the browser follows the server, and what it has yet to send. */
   readonly status: SyncStatus;
   /** Closes the client and deletes everything its database holds, the app's own tables too: for signing out. Refused while writes are unsent, unless forced. */
   forget(options?: { force?: boolean }): Promise<void>;
 }
 
 /**
- * A Postgres on this device, in step with yours. `url` is the route that `syncTables()` answers. It returns
- * at once: the first query on a new device waits for its tables, and every other runs on what is here.
+ * A Postgres in this browser, in step with yours. `url` is the route that `syncTables()` answers. It returns
+ * at once: the first query in a new browser waits for its tables, and every other runs on what is here.
  */
 export function postgres(url: string, options: Options = {}): PgliteSql {
   const { user = "", extensions = {}, headers, credentials, dataDir, initialSyncTimeout = 30_000, onStatus, onRefused, onConflict } = known(options);
@@ -274,7 +274,7 @@ export function postgres(url: string, options: Options = {}): PgliteSql {
           await host.call("heard", { seq }).catch(() => {});
         })();
       else
-        console.warn(`The server refused a write to ${[...new Set(changes.map((c) => c.table))].join(", ")}, which has been undone here: ${refusal.message} (${refusal.code}). postgres(url, { pglite: { onRefused } }) hears of these, and until it does the device keeps them.`);
+        console.warn(`The server refused a write to ${[...new Set(changes.map((c) => c.table))].join(", ")}, which has been undone here: ${refusal.message} (${refusal.code}). postgres(url, { pglite: { onRefused } }) hears of these, and until it does the browser keeps them.`);
     } else if (!forgetting) void end();
   };
 
@@ -328,7 +328,7 @@ export function postgres(url: string, options: Options = {}): PgliteSql {
   };
   const catchUp = ({ timeout = 10_000 }: SyncOptions = {}): Promise<void> => host.call("sync", { timeout });
   const call = async (built: Built, simple: boolean, tx?: string, watch = false): Promise<RawResult | RawResult[]> => {
-    if (controls(built.text, tx !== undefined)) throw tx === undefined ? generic("UNSAFE_TRANSACTION", "A transaction begins with sql.begin(): every tab shares the device's one connection, and would be in one begun by a statement") : new TypeError("A transaction ends with its function: it commits when the function resolves, and rolls back when it throws");
+    if (controls(built.text, tx !== undefined)) throw tx === undefined ? generic("UNSAFE_TRANSACTION", "A transaction begins with sql.begin(): every tab shares the browser's one connection, and would be in one begun by a statement") : new TypeError("A transaction ends with its function: it commits when the function resolves, and rolls back when it throws");
     return host.call("query", { ...built, simple, ...(tx !== undefined && { tx }), ...(watch && { watch }) });
   };
   const openWatch: OpenWatch = async (built, options, decode) => {
@@ -436,7 +436,7 @@ export function postgres(url: string, options: Options = {}): PgliteSql {
           };
           return openWatch(build({ [isTemplate]: true, strings: [text], args: params, tagged: false, raw }), rest[0] ?? {}, { read, result });
         }
-        if (!(first instanceof Query)) throw new TypeError("sql.watch() takes a query of this sql's, an ORM's as live(query), or SQL as text. Standard Queries do not run on a device yet");
+        if (!(first instanceof Query)) throw new TypeError("sql.watch() takes a query of this sql's, an ORM's as live(query), or SQL as text. Standard Queries do not run in a browser yet");
         if (!first.isOf(openWatch)) throw new TypeError("A query runs on the client that made it, as its user: watch it through that sql");
         return first.watch(rest[0]);
       },
@@ -493,7 +493,6 @@ function inProcess(engine: Engine): Host {
 // ---------------------------------------------------------------------------------------------
 // Values.
 
-type Typed = [field: [name: string, oid: number, element: number], text: Text];
 const value = ([[, oid, element], text]: Typed): unknown => (text === null ? null : reader(oid, element)(text));
 const values = (typed: Record<string, Typed>) => Object.fromEntries(Object.entries(typed).map(([n, v]) => [n, value(v)]));
 const rowWrite = (c: RawChange): RowWrite => ({ table: c.table, kind: c.kind, key: values(c.key), ...(c.new && { values: values(c.new) }), ...(c.old && { previous: values(c.old) }) });
@@ -629,7 +628,7 @@ class Query extends Promise<any> implements Template {
 // ---------------------------------------------------------------------------------------------
 // Live queries.
 
-/** A query on the device, run again after each commit there and told apart from its last result by its rows. `data` is the list of them, or the one value they make. */
+/** A query in the browser, run again after each commit there and told apart from its last result by its rows. `data` is the list of them, or the one value they make. */
 class Watch<R> {
   readonly #run: () => Promise<RawResult>;
   readonly #options: AnyWatch;
@@ -752,7 +751,7 @@ class Watch<R> {
     if (!failure) return;
     const { onError } = this.#options;
     if (onError) onError(failure.e);
-    else if (!this.#readers.size) console.warn("A live query on the device ended:", failure.e);
+    else if (!this.#readers.size) console.warn("A live query in the browser ended:", failure.e);
   }
 
   async sync(options?: SyncOptions): Promise<void> {

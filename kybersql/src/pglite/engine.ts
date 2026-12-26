@@ -3,9 +3,9 @@
 // tabs (Node). What every tab's `sql` sends it is an operation of `Engine.run`; what it has to say
 // goes to all of them as an `EngineEvent`.
 import type { Extension, PGlite, Results, Transaction } from "@electric-sql/pglite";
-import { type Bound, ConnectionError, deferred, elementOf, type Field, PostgresError, serialize } from "./sql.ts";
-import { CLEAR, deleteRows, dropOf, emptyTable, insertRows, STORE, plainer, tableOf, tablesOf, typesOf, waysOf } from "./store.ts";
-import { type Answers, type Change, DEVICE, type Down, type Made, type Refusal, type Shape, SHAPE, type TableId, type TableShape, type Text, type Up, USER, type Write } from "./wire.ts";
+import { type Bound, ConnectionError, deferred, elementOf, type Field, PostgresError, quote, serialize } from "./sql.ts";
+import { CLEAR, deleteRows, dropOf, emptyTable, insertRows, named, plainer, STORE, tablesOf, typesOf } from "./store.ts";
+import { type Answers, type Change, DEVICE, type Down, type Made, type Refusal, type Shape, SHAPE, type TableId, type Text, type Up, USER, type Write, WRITES } from "./wire.ts";
 
 /**
  * `live`: the device follows the server. `connecting`: it does not for now, and tries again by itself;
@@ -20,7 +20,7 @@ export interface SyncStatus {
 }
 
 /** A value and how to read it, for the tab that will. */
-type Typed = [field: Field, text: Text];
+export type Typed = [field: Field, text: Text];
 export interface RawChange {
   table: TableId;
   kind: Change["kind"];
@@ -82,7 +82,6 @@ const SILENT_MS = 40_000;
 const DEAF_MS = 5_000;
 const RETRY_MIN_MS = 250;
 const RETRY_MAX_MS = 10_000;
-const WRITES_AT_ONCE = 100;
 /** How long the first query waits for ids beyond the first rows. */
 const FIRST_IDS_MS = 5000;
 const BYTES_AT_ONCE = 1024 * 1024;
@@ -96,6 +95,10 @@ class HttpError extends Error {
   constructor(status: number, message: string) {
     super(message);
     this.status = status;
+  }
+  /** A 4xx is the server's word on this request, which a renewed session may change. */
+  get refused(): boolean {
+    return this.status < 500 && ![408, 425, 429].includes(this.status);
   }
 }
 
@@ -138,7 +141,6 @@ export class Engine {
   /** The last write whose changes the stream has shown, the last the server said it has done with, and what waits on both. */
   #acked = 0;
   #settled = 0;
-  readonly #marks = new Set<number>();
   readonly #waiting = new Set<{ seq: number; done(): void }>();
   #pushing: Promise<void> | undefined;
   #pushAgain = false;
@@ -238,7 +240,7 @@ export class Engine {
       if (this.#shape && this.#tag !== undefined) return;
       timer = setTimeout(() => {
         const { error } = this.#status;
-        reject(new ConnectionError("CONNECT_TIMEOUT", `This device has never been synced, and could not reach ${this.#options.url} in ${initialSyncTimeout / 1000} s${error ? `: ${error.message}` : ""}`, error));
+        reject(new ConnectionError("CONNECT_TIMEOUT", `This browser has never been synced, and could not reach ${this.#options.url} in ${initialSyncTimeout / 1000} s${error ? `: ${error.message}` : ""}`, error));
       }, initialSyncTimeout);
     });
     try {
@@ -326,7 +328,7 @@ export class Engine {
     late.catch(() => {});
     const timer = setTimeout(() => {
       const { error } = this.#status;
-      done.reject(new ConnectionError("SYNC_TIMEOUT", `The device did not sync within ${timeout} ms${error ? `: ${error.message}` : ""}`, error));
+      done.reject(new ConnectionError("SYNC_TIMEOUT", `The browser did not sync within ${timeout} ms${error ? `: ${error.message}` : ""}`, error));
     }, timeout);
     const waiter = { seq: 0, done: done.resolve };
     try {
@@ -336,7 +338,6 @@ export class Engine {
       moved.catch(() => {});
       const { rows } = await Promise.race([moved, late]);
       waiter.seq = Number(rows[0]!.seq);
-      this.#marks.add(waiter.seq);
       this.#waiting.add(waiter);
       this.#retry();
       void this.#push();
@@ -344,7 +345,6 @@ export class Engine {
     } finally {
       clearTimeout(timer);
       this.#waiting.delete(waiter);
-      this.#marks.delete(waiter.seq);
     }
   }
 
@@ -352,7 +352,7 @@ export class Engine {
     // Counted and cleared as one, so that a write made meanwhile is counted, or is refused with the tables gone.
     await this.#db.transaction(async (tx) => {
       const unsent = await this.#unsentIn(tx);
-      if (unsent && !force) throw Object.assign(new Error(`${unsent} of this device's writes have not reached the server and would be lost. sql.forget({ force: true }) loses them`), { code: "UNSENT_WRITES" });
+      if (unsent && !force) throw Object.assign(new Error(`${unsent} of this browser's writes have not reached the server and would be lost. sql.forget({ force: true }) loses them`), { code: "UNSENT_WRITES" });
       await tx.exec(CLEAR);
       // A statement that already waits for this transaction to end would write where the next user reads.
       await tx.exec("set default_transaction_read_only = on");
@@ -439,8 +439,8 @@ export class Engine {
         // The server ends a stream now and then, for its route to hear again who is asking. Where it is gone, the next says so.
       } catch (e) {
         if (signal.aborted) return;
-        // A 4xx is the server's word on this request, a renewed session may change it. A Postgres error is this device's own.
-        refused = (e instanceof HttpError && e.status < 500 && ![408, 425, 429].includes(e.status)) || e instanceof PostgresError;
+        // A Postgres error is this device's own.
+        refused = (e instanceof HttpError && e.refused) || e instanceof PostgresError;
         this.#say({ status: refused ? "error" : "connecting", error: e as Error });
         if (e instanceof PostgresError) this.#ready.reject(e);
       }
@@ -561,7 +561,7 @@ export class Engine {
             const still: Made[] = [];
             for (const made of left) {
               let failed: unknown = true;
-              for (const way of waysOf(made)) if ((failed = await attempt(way)) === undefined) break;
+              for (const way of [made.sql, made.or]) if (way !== undefined && (failed = await attempt(way)) === undefined) break;
               if (failed !== undefined) still.push(made);
             }
             left = still;
@@ -632,9 +632,7 @@ export class Engine {
         const { code, schema, table, constraint } = e as Record<string, string | undefined>;
         // The server's rows are what they are: a rule they break here, one it added as NOT VALID say, is not for this device to hold them to.
         if (dropped === 20 || !code?.startsWith("23") || !schema || !table || !constraint) throw translated(e);
-        const t = tableOf({ schema, name: table } as TableShape);
-        const name = `"${constraint.replaceAll('"', '""')}"`;
-        await this.#db.exec(`alter table ${t} drop constraint if exists ${name}; drop index if exists "${schema.replaceAll('"', '""')}".${name}`);
+        await this.#db.exec(`alter table ${named({ schema, name: table })} drop constraint if exists ${quote(constraint)}; drop index if exists ${named({ schema, name: constraint })}`);
       }
     }
   }
@@ -642,7 +640,7 @@ export class Engine {
   #unmakeable(e: unknown): Error {
     const missing = /extension "([^"]+)" is not available/.exec((e as Error).message)?.[1];
     const error = translated(e) as PostgresError;
-    if (missing) error.message = `The server's tables use the extension ${missing}, which this device has not been given: postgres(url, { pglite: { extensions: { ${missing} } } }), with PGlite's build of it`;
+    if (missing) error.message = `The server's tables use the extension ${missing}, which this browser has not been given: postgres(url, { pglite: { extensions: { ${missing} } } }), with PGlite's build of it`;
     return error;
   }
 
@@ -685,7 +683,7 @@ export class Engine {
         } catch (e) {
           if (signal.aborted) break;
           this.#pushAgain = true;
-          const refused = e instanceof HttpError && e.status < 500 && ![408, 425, 429].includes(e.status);
+          const refused = e instanceof HttpError && e.refused;
           if (refused) this.#say({ status: "error", error: e as Error });
           else this.#say({ error: e as Error });
           await Promise.race([wait(refused ? RETRY_MAX_MS : backoff(attempt++)), this.#wake.promise]);
@@ -697,7 +695,7 @@ export class Engine {
   }
 
   /** One request's worth of the outbox. Whether there may be more. */
-  async #send(most = WRITES_AT_ONCE): Promise<boolean> {
+  async #send(most = WRITES): Promise<boolean> {
     const [writes, ids] = [await this.#unsent(most), await this.#wanted()];
     if (!writes.length && !ids) return false;
     let answers: Answers;
@@ -753,7 +751,7 @@ export class Engine {
 
   async #unsent(most: number): Promise<Write[]> {
     // Taken first: every write made before one of these is then among the rows read next, and none is passed over.
-    const marks = [...this.#marks];
+    const marks = [...this.#waiting].map((w) => w.seq);
     const { rows } = await this.#db.query<{ seq: string; changes: string }>(
       `select seq::text,
          json_agg(json_build_object('table', tab, 'kind', kind, 'key', key, 'new', case when kind <> 'delete' then coalesce(asked, new) end, 'old', case when asked is null or old is null then old else (select coalesce(jsonb_object_agg(e.key, e.value), '{}') from jsonb_each(old) e where asked ? e.key) end, 'needs', needs) order by id)::text as changes
@@ -767,9 +765,9 @@ export class Engine {
       const made = (JSON.parse(changes) as object[]).map((c) => Object.fromEntries(Object.entries(c).filter(([, v]) => v !== null)) as unknown as Change);
       writes.push({ seq: Number(seq), changes: made });
     }
-    // One asked for since goes with the writes made before it, once those all fit.
+    // A sync() goes with the writes made before it, once those all fit.
     if (rows.length < most) for (const seq of marks) if (seq > this.#settled) writes.push({ seq, changes: [] });
-    return writes.sort((a, b) => a.seq - b.seq);
+    return writes.sort((a, b) => a.seq - b.seq).slice(0, most);
   }
 
   /** The ids to ask for, where a column that takes them from a sequence is running low. */
@@ -788,8 +786,8 @@ export class Engine {
 
 /** Why something that is on the server may not be here. */
 function absent(code: string, message: string): string {
-  if (code === "42P01" && /^relation .* does not exist$/.test(message)) return " on this device: syncTables() names the tables and views a browser has, { tables }";
-  if (code === "42883" && /^function .* does not exist$/.test(message)) return " on this device: syncTables() names the functions of yours a browser has, { functions }";
+  if (code === "42P01" && /^relation .* does not exist$/.test(message)) return " in this browser: syncTables() names the tables and views it has, { tables }";
+  if (code === "42883" && /^function .* does not exist$/.test(message)) return " in this browser: syncTables() names the functions of yours it has, { functions }";
   return "";
 }
 

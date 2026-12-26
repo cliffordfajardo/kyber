@@ -22,7 +22,7 @@ const clientOf = (sql: any): object => ({
   savepoint: (run: (tx: object) => unknown) => sql.savepoint((tx: unknown) => run(clientOf(tx))),
 });
 
-/** Drizzle on this device's Postgres: the `db` that drizzle-orm/postgres-js makes on a server, of the same type, so what takes one takes either. */
+/** Drizzle on this browser's Postgres: the `db` that drizzle-orm/postgres-js makes on a server, of the same type, so what takes one takes either. */
 export function drizzle<S extends Record<string, unknown> = Record<string, never>>(sql: PgliteSql, config: DrizzleConfig<S> = {}): PostgresJsDatabase<S> & { $client: PgliteSql } {
   if (!npmVersion.startsWith("0.45.")) throw new TypeError(`kybersql/pglite/drizzle runs drizzle-orm 0.45: this is ${npmVersion}`);
   const { schema: fullSchema, casing, cache, logger } = config;

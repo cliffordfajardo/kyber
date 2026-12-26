@@ -1,4 +1,4 @@
-// `useLive(query)`: a query on this device's Postgres, kept current. It is `kybersql/react`'s hook with
+// `useLive(query)`: a query on this browser's Postgres, kept current. It is `kybersql/react`'s hook with
 // a query in place of a URL.
 //
 //   const { data: todos } = useLive(sql<Todo[]>`select * from todos where list_id = ${id}`);
@@ -9,8 +9,8 @@ import type { PendingQuery, Sql } from "./index.ts";
 import { asked, keyOf } from "./sql.ts";
 
 /**
- * `live`: `data` follows every commit on the device, with a network or without: `sql.status` is what says
- * whether the server's reach it. `connecting`: no result yet, with `error` where the device has no tables
+ * `live`: `data` follows every commit in the browser, with a network or without: `sql.status` is what says
+ * whether the server's reach it. `connecting`: no result yet, with `error` where the browser has no tables
  * and could not fetch them so far. `error`: the query failed, and is not run again.
  */
 export type LiveState<T> =
@@ -75,7 +75,7 @@ function subscribe(client: object, key: string, watch: Watch, changed: () => voi
   };
 }
 
-/** What passes by itself: no network yet on a device with no tables, or the tab that ran the database closing. */
+/** What passes by itself: no network yet in a browser with no tables, or the tab that ran the database closing. */
 const PASSING = ["CONNECT_TIMEOUT", "CONNECTION_CLOSED"];
 
 class Source {

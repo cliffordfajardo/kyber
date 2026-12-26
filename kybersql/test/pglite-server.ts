@@ -7,12 +7,12 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, before, test } from "node:test";
 import { postgres, type Sql } from "../src/index.ts";
-import type { PgliteOptions, PgliteSql as DeviceSql, Sql as EitherSql } from "../src/pglite/index.ts";
-export type { EitherSql };
-import { postgres as device } from "../src/pglite/index.ts";
+import { type PgliteOptions, type PgliteSql as DeviceSql, postgres as device, type Sql as EitherSql } from "../src/pglite/index.ts";
 import { syncTables, type SyncTablesOptions } from "../src/pglite/server.ts";
 import { dropWithWorker, liveSkip, sleep } from "./helpers.ts";
 import { Postgres } from "./reference/index.ts";
+
+export type { EitherSql };
 
 export const SCHEMA = `
 create extension kyber;
