@@ -175,7 +175,9 @@ live("a statement that begins or ends a transaction is refused, and one in a tra
     const id = await list(sql, false);
     for (const text of ["begin", "commit", "select 1; rollback"]) await assert.rejects(sql.unsafe(text).execute(), { code: "UNSAFE_TRANSACTION" });
     await assert.rejects(sql.begin(async (tx) => (await add(tx, { list_id: id, title: "a" }), await tx`commit`)), { name: "TypeError", message: /ends with its function/ });
-    await sql.begin(async (tx) => (await tx`savepoint one`, await add(tx, { list_id: id, title: "b" }), await tx`rollback to one`));
+    // Postgres's comments nest, and a line ends at a carriage return too.
+    for (const text of ["/* a /* b */ c */ commit", "-- a\r commit", "select '/*'; commit -- */"]) await assert.rejects(sql.begin(async (tx) => (await add(tx, { list_id: id, title: "a" }), await tx.unsafe(text))), { name: "TypeError", message: /ends with its function/ }, text);
+    await sql.begin(async (tx) => (await tx.unsafe("/* /* */ ; commit; */ select '; commit'"), await tx`savepoint one`, await add(tx, { list_id: id, title: "b" }), await tx`rollback to one`));
     assert.equal((await find(sql, id)).length, 0);
   }
 });

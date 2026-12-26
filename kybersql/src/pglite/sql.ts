@@ -150,8 +150,27 @@ function part(before: string, x: unknown, o: Bound[], after = ""): string {
   return bind(x, o);
 }
 
-/** What in a text holds no words of its statement: comments, strings, quoted names and dollar quotes. */
-const OPAQUE = /--[^\n]*|\/\*[^]*?\*\/|(?<![\w$])e'(?:\\[^]|''|[^'\\])*'|'(?:''|[^'])*'|"(?:""|[^"])*"|(?<![\w$])\$(\w*)\$[^]*?\$\1\$/gi;
+/** What in a text holds no words of its statement: comments, of which the start alone is here, strings, quoted names and dollar quotes. */
+const OPAQUE = /--[^\n\r]*|\/\*|(?<![\w$])e'(?:\\[^]|''|[^'\\])*'|'(?:''|[^'])*'|"(?:""|[^"])*"|(?<![\w$])\$(\w*)\$[^]*?\$\1\$/gi;
+
+/** A text with a space for each of those. */
+function bare(text: string): string {
+  let [out, from] = ["", 0];
+  for (let m; (OPAQUE.lastIndex = from), (m = OPAQUE.exec(text)); ) {
+    out += `${text.slice(from, m.index)} `;
+    from = OPAQUE.lastIndex;
+    if (m[0] !== "/*") continue;
+    // Postgres's comments nest.
+    const edge = /\/\*|\*\//g;
+    edge.lastIndex = from;
+    for (let depth = 1; depth; from = edge.lastIndex) {
+      const at = edge.exec(text);
+      if (!at) return out;
+      depth += at[0] === "/*" ? 1 : -1;
+    }
+  }
+  return out + text.slice(from);
+}
 
 const ENDS = /^\s*(commit|end|abort|prepare\s+transaction|rollback(?!(\s+(work|transaction))?\s+to\b))\b/i;
 const BEGINS_OR_ENDS = new RegExp(`${ENDS.source}|^\\s*(begin|start\\s+transaction)\\b`, "i");
@@ -159,8 +178,7 @@ const BEGINS_OR_ENDS = new RegExp(`${ENDS.source}|^\\s*(begin|start\\s+transacti
 /** Whether one of a text's statements ends the transaction it is sent in, or, where there is none, begins or ends one. */
 export function controls(text: string, inside: boolean): boolean {
   const control = inside ? ENDS : BEGINS_OR_ENDS;
-  return text
-    .replace(OPAQUE, " ")
+  return bare(text)
     .split(";")
     .some((statement) => control.test(statement));
 }
