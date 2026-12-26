@@ -55,7 +55,8 @@ export type EngineEvent =
   | { event: "forgotten" };
 
 export interface Operations {
-  query: { text: string; params: Bound[]; simple: boolean; tx?: string };
+  /** `watch`: a live query's, which runs again after every commit, so it may not make one. */
+  query: { text: string; params: Bound[]; simple: boolean; tx?: string; watch?: boolean };
   begin: { mode: string };
   end: { tx: string; commit: boolean };
   sync: { timeout: number };
@@ -236,7 +237,7 @@ export class Engine {
   }
 
   /** What a statement did, and what each did where the text holds several. */
-  async #query({ text: statement, params, simple, tx }: Operations["query"]): Promise<RawResult | RawResult[]> {
+  async #query({ text: statement, params, simple, tx, watch }: Operations["query"]): Promise<RawResult | RawResult[]> {
     const on = tx === undefined ? undefined : this.#transaction(tx);
     if (!on) await this.#tables();
     const db = on?.tx ?? this.#db;
@@ -246,19 +247,22 @@ export class Engine {
       else {
         // Each value by the type the statement gives it, which PGlite learns first and asks its serializers by.
         const serializers = new Proxy({}, { get: (_, oid) => (b: Bound) => b.text ?? serialize(b.value, Number(oid), (o) => this.#element(o)), has: () => true });
-        results = [
-          await db.query(
+        const run = (db: PGlite | Transaction): Promise<Results> =>
+          db.query(
             statement,
             params.map((p) => (p.text === null ? null : p)),
             { ...text, serializers, paramTypes: params.map((p) => p.oid) },
-          ),
-        ];
+          );
+        results = [await (watch ? this.#db.transaction(async (tx) => (await tx.exec("set transaction read only"), run(tx))) : run(db))];
       }
       const raw: RawResult[] = [];
       for (const result of results) raw.push(await this.#result(result, db, !on));
       return raw.length === 1 ? raw[0]! : raw.length ? raw : { command: "", count: 0, fields: [], rows: [] };
     } catch (e) {
-      throw translated(e);
+      const error = translated(e);
+      // As Kyber's extension says it on the server.
+      if (watch && (error as { code?: unknown }).code === "25006") error.message = `A live query cannot write: ${error.message}`;
+      throw error;
     }
   }
 

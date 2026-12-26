@@ -61,7 +61,7 @@ export function unwired({ name, message, fields }: Wired): Error {
 export const lockOf = (name: string, what = "") => `kybersql:${name}${what && `:${what}`}`;
 
 /** What reads and writes nothing may be asked again of the next leader; anything else may have been done. */
-const again = ({ op, args }: Pick<Call, "op" | "args">) => op === "hello" || op === "sync" || op === "heard" || (op === "query" && args.tx === undefined && /^\s*(select|table|values|show)\b/i.test(args.text));
+const again = ({ op, args }: Pick<Call, "op" | "args">) => op === "hello" || op === "sync" || op === "heard" || (op === "query" && args.tx === undefined && (args.watch || /^\s*(select|table|values|show)\b/i.test(args.text)));
 
 export class Tabs implements Host {
   readonly #name: string;

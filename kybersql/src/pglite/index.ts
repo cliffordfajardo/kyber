@@ -318,13 +318,13 @@ export function postgres(url: string, options: Options = {}): PgliteSql {
     return asked.finally(() => clearTimeout(timer));
   };
   const catchUp = ({ timeout = 10_000 }: SyncOptions = {}): Promise<void> => host.call("sync", { timeout });
-  const call = async (built: Built, simple: boolean, tx?: string): Promise<RawResult | RawResult[]> => {
+  const call = async (built: Built, simple: boolean, tx?: string, watch = false): Promise<RawResult | RawResult[]> => {
     if (controls(built.text, tx !== undefined)) throw tx === undefined ? generic("UNSAFE_TRANSACTION", "A transaction begins with sql.begin(): every tab shares the device's one connection, and would be in one begun by a statement") : new TypeError("A transaction ends with its function: it commits when the function resolves, and rolls back when it throws");
-    return host.call("query", { ...built, simple, ...(tx !== undefined && { tx }) });
+    return host.call("query", { ...built, simple, ...(tx !== undefined && { tx }), ...(watch && { watch }) });
   };
   const openWatch: OpenWatch = async (built, options) => {
     if (ending) throw new ConnectionError("CONNECTION_ENDED", "The client has ended");
-    const watch = new Watch<any>(() => call(built, false) as Promise<RawResult>, options, () => watches.delete(watch), catchUp);
+    const watch = new Watch<any>(() => call(built, false, undefined, true) as Promise<RawResult>, options, () => watches.delete(watch), catchUp);
     // Heard from before its first rows are read, so that no change falls between.
     watches.add(watch);
     await patiently(watch.open());

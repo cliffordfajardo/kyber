@@ -146,6 +146,22 @@ for (const [about, stories] of [["rollback()", ROLLBACKS], ["a transaction", SCO
     );
   });
 
+live("a live query that writes is refused, before it has written", async (w) => {
+  for (const sql of [w.as("ada"), w.device("ada")] as Sql[]) {
+    const id = await list(sql, false);
+    await add(sql, { list_id: id, title: "a" });
+    const writes = [
+      sql`with u as (update todos set title = title || 'x' where list_id = ${id} returning title) select * from u`,
+      sql`insert into todos ${sql({ list_id: id, title: "b" })} returning title`,
+      sql`select title from todos where list_id = ${id} for update`,
+    ];
+    for (const write of writes) await assert.rejects(write.watch(), { code: "25006", message: /^A live query cannot write: cannot execute .* in a read-only transaction$/ });
+    assert.deepEqual((await find(sql, id)).map((t) => t.title), ["a"]);
+    await using reads = await sql`with t as (select title from todos where list_id = ${id}) select * from t`.watch();
+    assert.equal(reads.data.length, 1);
+  }
+});
+
 live("a transaction that has ended sends nothing more", async (w) => {
   for (const sql of [w.as("ada"), w.device("ada")] as Sql[]) {
     const tx = await new Promise<TransactionSql>((is) => void sql.begin(async (tx) => is(tx)));
