@@ -16,8 +16,8 @@ interface Database {
 }
 
 test("Kysely writes, reads, watches and undoes on a device as it does on a server", async (w) => {
-  const { ada, server } = await columnTypesOf(w);
-  const run = async (db: Kysely<any>, sql: { watch: typeof ada.watch }) => {
+  const { pgliteClient, serverClient } = await columnTypesOf(w);
+  const run = async (db: Kysely<any>, sql: { watch: typeof pgliteClient.watch }) => {
     const { doc, docs, ...plain } = ROWS[0]!;
     const row = Object.fromEntries(Object.entries(plain).filter(([name]) => name !== "point"));
     const camel = db.withPlugin(new CamelCasePlugin());
@@ -37,13 +37,13 @@ test("Kysely writes, reads, watches and undoes on a device as it does on a serve
     const tables = (await db.introspection.getTables()).find((t) => t.name === "column_types")!.columns.map((x) => [x.name, x.dataType]);
     return { inserted, read, undone, deleted, failed, level: level.rows, updated, tables };
   };
-  const theirs = await run(new Kysely({ dialect: new PostgresJSDialect({ postgres: server }) }), server as never);
-  await server.end();
-  const db = new Kysely({ dialect: dialect(ada) });
-  assert.deepEqual(await run(db, ada), theirs);
+  const theirs = await run(new Kysely({ dialect: new PostgresJSDialect({ postgres: serverClient }) }), serverClient as never);
+  await serverClient.end();
+  const db = new Kysely({ dialect: dialect(pgliteClient) });
+  assert.deepEqual(await run(db, pgliteClient), theirs);
   assert.equal(theirs.updated.numUpdatedRows, 2n);
   await db.destroy();
-  assert.equal((await ada`select from column_types`).length, 2);
+  assert.equal((await pgliteClient`select from column_types`).length, 2);
 });
 
 test("two tabs write through Kysely with no network, their transactions apart, and the server has each once", (w) =>

@@ -24,8 +24,8 @@ const columnTypes = c.pgTable("column_types", {
 });
 
 test("Drizzle writes, reads, watches and undoes on a device as it does on a server", async (w) => {
-  const { ada, server } = await columnTypesOf(w);
-  const run = async (db: PostgresJsDatabase<{ columnTypes: typeof columnTypes }>, sql: { watch: typeof ada.watch }) => {
+  const { pgliteClient, serverClient } = await columnTypesOf(w);
+  const run = async (db: PostgresJsDatabase<{ columnTypes: typeof columnTypes }>, sql: { watch: typeof pgliteClient.watch }) => {
     const inserted = await db.insert(columnTypes).values(ROWS).returning();
     await using all = await sql.watch(live(db.select().from(columnTypes).orderBy(columnTypes.id)));
     await using many = await sql.watch(live(db.query.columnTypes.findMany({ orderBy: columnTypes.id })));
@@ -51,12 +51,12 @@ test("Drizzle writes, reads, watches and undoes on a device as it does on a serv
       left: await db.$count(columnTypes),
     };
   };
-  const theirs = await run(onServer(server, { schema: { columnTypes } }), server as never);
-  await server.end();
-  assert.deepEqual(await run(drizzle(ada, { schema: { columnTypes } }), ada), theirs);
+  const theirs = await run(onServer(serverClient, { schema: { columnTypes } }), serverClient as never);
+  await serverClient.end();
+  assert.deepEqual(await run(drizzle(pgliteClient, { schema: { columnTypes } }), pgliteClient), theirs);
   assert.equal(theirs.left, ROWS.length - 1);
   // On a server Drizzle changes how the client it is given reads a date.
-  assert.ok((await ada`select stamp from column_types where id = 1`)[0]!.stamp instanceof Date);
+  assert.ok((await pgliteClient`select stamp from column_types where id = 1`)[0]!.stamp instanceof Date);
 });
 
 test("a live query tells its changes in Drizzle's rows, and one value as one", async (w) => {

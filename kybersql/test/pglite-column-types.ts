@@ -1,9 +1,9 @@
 // Checks that an ORM gives the same answers in the browser client as on a real server. Used by pglite-drizzle.test.ts and
 // pglite-kysely.test.ts, which each do this:
 //
-//   1. columnTypesOf(w) makes the same empty table in two databases: a device's PGlite and a real Postgres.
+//   1. columnTypesOf(w) makes the same empty table in two databases: PGlite and a real Postgres.
 //   2. The test runs the same steps on both through its ORM: insert from ROWS, then read, update, delete and cause errors.
-//   3. The real Postgres's results are the right answer, and the device's must equal them.
+//   3. The real Postgres's results are the right answer, and PGlite's must equal them.
 //
 // Nothing here is Drizzle's or Kysely's, so that every ORM is given the same table and rows.
 import { postgres } from "../src/index.ts";
@@ -23,17 +23,18 @@ export const ROWS = [
 ];
 
 /**
- * Makes the table on both sides and returns a client for each: `ada` is the browser client of a test user called Ada, and
- * `server` is Kyber's own client on the real Postgres. `server` is a new one, since Drizzle changes how the client it is given reads dates.
+ * Makes the table on both sides and returns a client for each: `pgliteClient` is from kybersql/pglite and runs on PGlite, and
+ * `serverClient` is from kybersql and connects to the real Postgres. `serverClient` is a new one, since Drizzle changes how the
+ * client it is given reads dates.
  */
 export async function columnTypesOf(w: World) {
-  const ada = w.device("ada");
-  await ada.sync();
+  const pgliteClient = w.device("ada");
+  await pgliteClient.sync();
   const [{ name }] = await w.sql<[{ name: string }]>`select current_database() as name`;
-  const server = postgres(Object.assign(new URL(url!), { pathname: `/${name}` }).href, { max: 2, onnotice() {} });
-  await ada.unsafe(TABLE);
+  const serverClient = postgres(Object.assign(new URL(url!), { pathname: `/${name}` }).href, { max: 2, onnotice() {} });
+  await pgliteClient.unsafe(TABLE);
   await w.sql.unsafe(`drop table if exists column_types; ${TABLE}`);
-  return { ada, server };
+  return { pgliteClient, serverClient };
 }
 
 /** The parts of an error that must be the same on both sides. Drizzle keeps Postgres's code on `cause`. */
