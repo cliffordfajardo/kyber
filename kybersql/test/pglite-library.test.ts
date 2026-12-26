@@ -138,8 +138,8 @@ live("what is not named is never sent, and a query that needs it says where to n
   for (const name of ["short_id", "twice", "is_mail", "mood", "finish", "open_items"]) assert.ok(!some.includes(name), `${name} is not`);
   const ada = w.device("ada");
   await ada.sync();
-  await assert.rejects(async () => await ada`select shop.revoked_price()`, { code: "42883", message: /does not exist in this browser: syncTables\(\) names the functions of yours it has, \{ functions \}/ });
-  await assert.rejects(async () => await ada`select * from shop.stock_view`, { code: "42P01", message: /"shop.stock_view" does not exist in this browser: syncTables\(\) names the tables and views/ });
+  await assert.rejects(async () => await ada`select shop.revoked_price()`, { code: "42883", message: /does not exist in the local database: syncTables\(\) names the functions of yours it has, \{ functions \}/ });
+  await assert.rejects(async () => await ada`select * from shop.stock_view`, { code: "42P01", message: /"shop.stock_view" does not exist in the local database: syncTables\(\) names the tables and views/ });
   // The check is sent and still holds, and the default only the server can work out is its own to give.
   await assert.rejects(async () => await ada`insert into shop.item (id, title) values ('k', 'bad')`, { code: "23514" });
   await ada`insert into shop.item (id, title, qty) values ('k', 'fine', 4)`;

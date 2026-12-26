@@ -25,29 +25,29 @@ import { type Answer, type Answers, type Change, DEVICE, type Down, type Refusal
 
 export type { Synced, SyncedTable } from "./shape.ts";
 
-/** As for `sse()`, `throttle`, `expiresAt` and `onError` among them. A browser asks again by itself when its stream ends, every quarter of an hour without `expiresAt`. */
+/** As for `sse()`, `throttle`, `expiresAt` and `onError` among them. The client asks again by itself when its stream ends, every quarter of an hour without `expiresAt`. */
 export interface SyncTablesOptions extends ServeOptions {
   /** `sql.as(identity)`, as whom every read and write runs, or `sql` itself where no table has row-level security. */
   client: Sql;
   /**
-   * Whom the request is of, from its session, as the browser names them in `postgres(url, { pglite: { user } })`. A browser
-   * that holds another's rows is turned away, so what one user wrote offline never goes out as the next.
+   * Whom the request is of, from its session, as the client names them in `postgres(url, { pglite: { user } })`. A local
+   * database that holds another's rows is turned away, so what one user wrote offline never goes out as the next.
    */
   user: string;
   /**
-   * The tables a browser holds, to read: `["todos"]`. What a user may write of one is said with it:
+   * The tables a local database holds, to read: `["todos"]`. What a user may write of one is said with it:
    * `{ todos: { writable: ["title", "done"], deletable: true } }`. A view on them is named beside them.
    */
   tables: Synced;
   /**
-   * The functions of yours a browser has too, by name. Triggers whose function is named run there, before the server's do.
+   * The functions of yours it has too, by name. Triggers whose function is named run there, before the server's do.
    * What one says is then every user's to read.
    */
   functions?: readonly string[];
   /**
-   * What becomes of a write to a column that changed since the browser read it. `overwrite`, the
-   * default: the last to reach the server wins, and the browser's `onConflict` hears what it replaced.
-   * `refuse`: its whole transaction is refused, and undone in the browser. Columns the write did not
+   * What becomes of a write to a column that changed since the writer read it. `overwrite`, the
+   * default: the last to reach the server wins, and the writer's `onConflict` hears what it replaced.
+   * `refuse`: its whole transaction is refused, and undone locally. Columns the write did not
    * touch are never a conflict.
    */
   conflict?: "overwrite" | "refuse";
@@ -145,15 +145,15 @@ function decoded(header: string): string {
 /** The answer to a POST, or to a request turned away; nothing for a stream, which has begun. */
 async function handle(asked: Asked, root: Sql, user: Sql, options: SyncTablesOptions, open: () => Outlet): Promise<{ status: number; body: string } | undefined> {
   try {
-    if (asked.method !== "GET" && asked.method !== "POST") throw new Refused(405, "A browser reads with GET and writes with POST");
+    if (asked.method !== "GET" && asked.method !== "POST") throw new Refused(405, "A local database reads with GET and writes with POST");
     const device = { id: asked.header(DEVICE) ?? "", owner: decoded(asked.header(USER) ?? "") };
     if (!/^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/.test(device.id)) throw new Refused(400, "This route answers postgres(url) from kybersql/pglite");
-    if (!device.owner) throw new Refused(403, "This browser names no user: postgres(url, { pglite: { user } })");
-    if (device.owner !== options.user) throw new Refused(403, "This browser holds another user's rows: postgres(url, { pglite: { user } }) and syncTables() name different users");
+    if (!device.owner) throw new Refused(403, "The local database names no user: postgres(url, { pglite: { user } })");
+    if (device.owner !== options.user) throw new Refused(403, "The local database holds another user's rows: postgres(url, { pglite: { user } }) and syncTables() name different users");
     if (asked.method === "POST") {
       const up = await asked.body();
-      if (!isUp(up)) throw new Refused(400, "A POST carries a browser's writes, each a number and its changes");
-      if (up.writes.length > WRITES) throw new Refused(413, `A browser sends at most ${WRITES} writes at once`);
+      if (!isUp(up)) throw new Refused(400, "A POST carries a local database's writes, each a number and its changes");
+      if (up.writes.length > WRITES) throw new Refused(413, `A local database sends at most ${WRITES} writes at once`);
       return { status: 200, body: JSON.stringify(await take(root, user, device, up, options)) };
     }
     await stream(root, user, device, asked.header(SHAPE), asked.header("last-event-id"), options, open);
@@ -168,7 +168,7 @@ async function read(body: AsyncIterable<Uint8Array> | Iterable<Uint8Array>): Pro
   const chunks: Uint8Array[] = [];
   let size = 0;
   for await (const chunk of body) {
-    if ((size += chunk.byteLength) > BODY_BYTES) throw new Refused(413, `A browser sends at most ${BODY_BYTES} bytes at once`);
+    if ((size += chunk.byteLength) > BODY_BYTES) throw new Refused(413, `A local database sends at most ${BODY_BYTES} bytes at once`);
     chunks.push(chunk);
   }
   try {
@@ -228,7 +228,7 @@ async function register(root: Sql, device: Device): Promise<number> {
   const added = await root.unsafe("insert into kybersql.devices (id, owner) values ($1, $2) on conflict (id) do nothing returning 1", [device.id, device.owner]);
   if (added.length) return await root.unsafe(FORGET, [device.owner, device.id]), 0;
   const [row] = await texts(root, "select owner, seq::text from kybersql.devices where id = $1", [device.id]);
-  if (row && row[0] !== device.owner) throw new Refused(403, "This browser holds another user's rows");
+  if (row && row[0] !== device.owner) throw new Refused(403, "The local database holds another user's rows");
   return Number(row?.[1] ?? 0);
 }
 
@@ -505,7 +505,7 @@ async function use(tx: TransactionSql, device: Device, tables: ReadonlyMap<strin
     }
   }
   for (const [sequence, { table, column, ids }] of used)
-    if (!ids.every((id) => /^-?\d{1,18}$/.test(id)) || !(await tx.unsafe(USE, [device.id, sequence, `{${ids}}`])).length) throw new Refusing("42501", "the server gave this browser no such id", table.id, column);
+    if (!ids.every((id) => /^-?\d{1,18}$/.test(id)) || !(await tx.unsafe(USE, [device.id, sequence, `{${ids}}`])).length) throw new Refusing("42501", "the server gave this local database no such id", table.id, column);
 }
 
 async function takeOne(user: Sql, tables: ReadonlyMap<string, ServedTable>, device: Device, write: Write, strict: boolean): Promise<void> {
@@ -641,12 +641,12 @@ async function idsFor(root: Sql, device: Device, tables: ReadonlyMap<string, Ser
 export interface SyncedSummary {
   /** Each table, what its user is sent of it and what they may write. */
   tables: Record<string, { reads: string[]; writes: string[]; deletes: boolean; public: boolean }>;
-  /** All the SQL of the database's own that a browser is sent. */
+  /** All the SQL of the database's own that a user is sent. */
   sql: string[];
 }
 type Given = Pick<SyncTablesOptions, "client" | "tables" | "functions">;
 
-/** What `syncTables()` sends a browser and takes from it, given the same options: for a snapshot test, which then says when a migration changes it. */
+/** What `syncTables()` sends a user and takes from them, given the same options: for a snapshot test, which then says when a migration changes it. */
 export async function inspectSync({ client, tables, functions }: Given): Promise<SyncedSummary> {
   const from = await served(client, tables, functions);
   const shape = await from.shape();
@@ -721,5 +721,5 @@ function fetchOutlet(signal: AbortSignal): [Outlet, ReadableStream<Uint8Array>] 
 
 function tell(error: unknown, { onError }: SyncTablesOptions): void {
   if (onError) queueMicrotask(() => onError(error));
-  else process.emitWarning(`A browser's sync ended: ${error instanceof Error ? error.message : String(error)}`, "KyberWarning");
+  else process.emitWarning(`A local database's sync ended: ${error instanceof Error ? error.message : String(error)}`, "KyberWarning");
 }

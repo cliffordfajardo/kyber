@@ -8,7 +8,7 @@
 //
 // A row is the row @effect/sql-pg reads on a server, so what an Effect does with one is the same on both. Its values are read
 // by src/effect-values.ts and its parameters written by effect-params.ts. A transaction is begun as Effect takes a connection
-// for it, the one step Effect lets an interrupt end: the browser has one connection, and a wait for it may be a long one.
+// for it, the one step Effect lets an interrupt end: the local database has one connection, and a wait for it may be a long one.
 //
 // @effect/sql-pglite is not used: it reads many types otherwise than @effect/sql-pg, and wants a PGlite in its own tab.
 import { Effect, Layer, Option, Stream } from "effect";
@@ -30,7 +30,7 @@ export interface LayerOptions {
   readonly transformJson?: boolean | undefined;
 }
 
-/** Effect's `SqlClient` on this browser's Postgres. `sql` is the app's, so it outlives the layer. */
+/** Effect's `SqlClient` on the local Postgres. `sql` is the app's, so it outlives the layer. */
 export const layer = (sql: PgliteSql, options: LayerOptions = {}): Layer.Layer<SqlClient.SqlClient> =>
   Layer.effect(SqlClient.SqlClient, clientOf((sql as unknown as { [connection]: Connection })[connection], options)).pipe(Layer.provide(Reactivity.layer));
 
@@ -44,7 +44,7 @@ export function watch<A extends object>(statement: Statement.Statement<A>): Stre
       const sql = yield* SqlClient.SqlClient;
       const on = (sql as { [connection]?: Connection })[connection];
       if (!on) return yield* Effect.die(new TypeError(`kybersql/pglite/effect watches on the SqlClient of its layer(), and this one is ${JSON.stringify(sql.driver)}'s: on a server, watch() is kybersql/effect's`));
-      if (!Effect.isEffect(statement)) return yield* Effect.die(new TypeError("watch() takes a statement of Effect's. Standard Queries do not run in a browser yet"));
+      if (!Effect.isEffect(statement)) return yield* Effect.die(new TypeError("watch() takes a statement of Effect's. Standard Queries do not run in the local database yet"));
       if (Option.isSome(yield* Effect.serviceOption(sql.transactionService)))
         return yield* Effect.die(new TypeError("A live query follows what transactions commit, so it is watched outside sql.withTransaction, where nothing waits for it to end"));
       const transformer = yield* Statement.CurrentTransformer;
@@ -64,7 +64,7 @@ export function watch<A extends object>(statement: Statement.Statement<A>): Stre
 
 type Transform = (<A extends object>(rows: ReadonlyArray<A>) => ReadonlyArray<A>) | undefined;
 
-/** What Effect sends to end a transaction it undoes, told by the comment from a ROLLBACK in a statement, which the browser refuses. */
+/** What Effect sends to end a transaction it undoes, told by the comment from a ROLLBACK in a statement, which the local database refuses. */
 const ROLLBACK = `ROLLBACK -- ${Math.random()}`;
 
 const clientOf = (on: Connection, { transformResultNames, transformQueryNames, transformJson }: LayerOptions) =>
@@ -88,7 +88,7 @@ const clientOf = (on: Connection, { transformResultNames, transformQueryNames, t
       spanAttributes: [["db.system.name", "postgresql"]],
       transformRows: transformResultNames && Statement.defaultTransforms(transformResultNames, transformJson).array,
     }),
-    (client) => Object.assign(client, { [connection]: on, reserve: Effect.fail(failure("reserve")(new TypeError("A browser has one connection, which its tabs share, so none is reserved: use sql.withTransaction"))) }),
+    (client) => Object.assign(client, { [connection]: on, reserve: Effect.fail(failure("reserve")(new TypeError("The local database has one connection, which every tab shares, so none is reserved: use sql.withTransaction"))) }),
   );
 
 /** @effect/sql-pg's own compiler, which cannot be imported without its sockets. */
@@ -108,7 +108,7 @@ function compilerOf(transform: ((name: string) => string) | undefined): Statemen
   });
 }
 
-/** The browser's connection as Effect holds one: for a statement, or for a transaction until it ends. */
+/** The local connection as Effect holds one: for a statement, or for a transaction until it ends. */
 class Held implements SqlConnection.Connection {
   readonly #on: Connection;
   /** The transaction, asked for and perhaps not begun yet. */
@@ -134,7 +134,7 @@ class Held implements SqlConnection.Connection {
     return attempt("commit", () => this.#end(true));
   }
 
-  /** Undoes the transaction unless it has ended, once it is begun. One the browser no longer has is undone already. */
+  /** Undoes the transaction unless it has ended, once it is begun. One the local database no longer has is undone already. */
   leave(): Promise<void> {
     return this.#end(false).catch(() => {});
   }
@@ -190,7 +190,7 @@ class Held implements SqlConnection.Connection {
   executeRaw(sql: string, params: readonly unknown[]) {
     return this.#run("executeRaw", sql, params, (raw) => ({ command: raw.command, rowCount: raw.count, fields: raw.fields.map(([name, dataTypeId]) => ({ name, dataTypeId })), rows: rowsOf(raw) }));
   }
-  /** The browser has a query's rows at once, so they are one chunk. */
+  /** The local database has a query's rows at once, so they are one chunk. */
   executeStream(sql: string, params: readonly unknown[], transform: Transform) {
     return Stream.fromArrayEffect(this.execute(sql, params, transform) as Effect.Effect<any[], SqlError.SqlError>);
   }
@@ -208,7 +208,7 @@ class Held implements SqlConnection.Connection {
       const own = new Held(this.#on);
       own.#tx = this.#on.begin("");
       try {
-        // One nobody waits for any more is not sent, however long the browser took to be free.
+        // One nobody waits for any more is not sent, however long the connection took to be free.
         await own.#tx;
         signal.throwIfAborted();
         const results = await sent(own);

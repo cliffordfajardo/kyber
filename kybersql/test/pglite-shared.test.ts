@@ -207,7 +207,7 @@ live("what a device rolls back never reaches the server, and what it keeps does"
     await tx.savepoint(async (sp) => (await add(sp, { list_id: id, title: "gone too" }), await sp.rollback()));
   });
   await ada.sync();
-  assert.equal(ada.status.unsent, 0);
+  assert.equal(ada.unsent, 0);
   assert.deepEqual([...(await w.sql`select op, title from writes`)], [{ op: "INSERT", title: "kept" }]);
 });
 

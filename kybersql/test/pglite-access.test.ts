@@ -55,7 +55,7 @@ live("a table named is a table to read: no row of it is added, changed or delete
   const ada = w.device(ADA);
   await ada.sync();
   assert.deepEqual(await orders(ada), [[1, ADA, "ada one"]]);
-  const denied = { code: "42501", message: /orders is not a table to write in this browser: syncTables\(\) says what a user may write, \{ orders: \{ writable: / };
+  const denied = { code: "42501", message: /orders is not a table to write in the local database: syncTables\(\) says what a user may write, \{ orders: \{ writable: / };
   await assert.rejects(async () => await ada`insert into orders (title) values ('x')`, denied);
   await assert.rejects(async () => await ada`update orders set title = 'x'`, denied);
   await assert.rejects(async () => await ada`delete from orders`, { code: "42501", message: /\{ orders: \{ deletable: true \} \}/ });
@@ -73,7 +73,7 @@ live("a user writes the columns named and no other, and what the rest of a new r
   const ada = w.device(ADA, { onRefused: (r) => void refused.push(r) });
   await ada.sync();
   w.offline();
-  await assert.rejects(async () => await ada`update orders set is_admin = true`, { code: "42501", message: /orders\.is_admin is not a column to write in this browser: .*writable: \["title", "is_admin"\]/ });
+  await assert.rejects(async () => await ada`update orders set is_admin = true`, { code: "42501", message: /orders\.is_admin is not a column to write in the local database: .*writable: \["title", "is_admin"\]/ });
   await assert.rejects(async () => await ada`insert into orders (title, is_admin) values ('x', true)`, { code: "42501" });
   await assert.rejects(async () => await ada`insert into orders (title, owner) values ('x', ${BOB})`, { code: "42501" });
   await assert.rejects(async () => await ada`insert into orders (title, created_at) values ('x', '2001-01-01')`, { code: "42501" });

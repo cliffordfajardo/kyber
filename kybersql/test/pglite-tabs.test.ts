@@ -28,7 +28,7 @@ live("tabs share one database, see each other's writes, and outlive the one that
     await until("two runs it now", () => seen === 6);
     await two.sync();
     assert.deepEqual((await w.sql`select title from todos order by title`).map((t) => t.title), ["a", "again", "b", "c", "d", "from one"]);
-    assert.equal(two.status.status, "live");
+    assert.equal(two.status, "live");
     await two.end();
     await until("no worker is left", () => threads.size === 0);
   }));
@@ -86,13 +86,13 @@ live("forget() in one tab is answered there, ends the others, and leaves nothing
     await list(one);
     await two`select from lists`;
     w.offline();
-    await until("offline", () => two.status.status === "connecting");
+    await until("offline", () => two.status === "connecting");
     await two`insert into lists ${two({ title: "unsent" })}`;
     await assert.rejects(two.forget(), { code: "UNSENT_WRITES" });
     // Refused, it goes on.
     assert.equal((await two`select from lists`).length, 2);
     await two.forget({ force: true });
-    await until("one has ended", () => one.status.status === "closed");
+    await until("one has ended", () => one.status === "closed");
     await assert.rejects(one`select 1`, { code: "CONNECTION_ENDED" });
     await until("its worker has gone", () => threads.size === 0);
     w.online();

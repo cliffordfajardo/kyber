@@ -99,7 +99,7 @@ live("a database is its user's alone, with no network to say so", async (w) => {
   w.offline();
   const bob = w.device("bob", { dataDir });
   await assert.rejects(bob`select title from lists`.execute(), { code: "WRONG_USER" });
-  assert.equal(bob.status.status, "error");
+  assert.equal(bob.status, "error");
   await bob.end();
   const again = w.device("ada", { dataDir });
   assert.equal((await again`select title from lists`).length, 1);

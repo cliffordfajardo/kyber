@@ -1,4 +1,4 @@
-// What of the app's own SQL a browser is sent: the functions and views the route names, and what those need.
+// What of the app's own SQL a local database is sent: the functions and views the route names, and what those need.
 //
 // Nothing of it goes unasked. Its text can say what a user is not to know, and Postgres cannot say what a
 // function's body reads: the app can, by naming it.
@@ -7,7 +7,7 @@ import { bare, rewritten } from "./sql.ts";
 import type { Made } from "./wire.ts";
 
 const SESSION = /(?<!\.)\buser\b|\b(current_setting|current_user|session_user|current_role|current_catalog|current_database|current_schema|inet_client_addr|pg_backend_pid|txid_current|pg_current_xact_id)\b/i;
-/** Whether SQL reads the session, which in a browser is nobody's. A string that says so, or a column of the name, does not. */
+/** Whether SQL reads the session, which in a local database is nobody's. A string that says so, or a column of the name, does not. */
 export const readsSession = (sql: string) => SESSION.test(bare(sql));
 
 const LIBRARY = `with app as (select oid, nspname from pg_namespace where nspname !~ '^pg_' and nspname not in ('information_schema', 'kyber', 'kybersql'))
@@ -51,7 +51,7 @@ interface Library {
 }
 
 interface Carried {
-  /** The functions a browser has, by oid. */
+  /** The functions a local database has, by oid. */
   readonly functions: ReadonlySet<string>;
   /** Those of them that read the session, themselves or by another they name. */
   readonly session: ReadonlySet<string>;
@@ -78,7 +78,7 @@ const spoken = (sql: string) => rewritten(sql, (piece) => (piece[0] === '"' ? pi
 /** A function's SQL with its body's own strings and comments gone, and not its body as one of them. */
 const code = (f: { sql: string | null; body: string }) => (f.body ? `${spoken(f.sql!.replace(f.body, () => ""))}\n${spoken(f.body)}` : spoken(f.sql!));
 
-/** Reads what the route names. `columns` is what a browser has of each table, by its oid, and `domains` what those columns are of. */
+/** Reads what the route names. `columns` is what a local database has of each table, by its oid, and `domains` what those columns are of. */
 export async function carried(user: Sql, columns: ReadonlyMap<string, ReadonlySet<string>>, functions: readonly string[], views: readonly string[], domains: ReadonlySet<string>): Promise<Carried> {
   const array = (list: Iterable<string>) => `{${[...list].map((x) => JSON.stringify(x)).join(",")}}`;
   const [found] = await texts(user, LIBRARY, [array(columns.keys()), array(new Set(functions)), array(views)]);
@@ -88,8 +88,8 @@ export async function carried(user: Sql, columns: ReadonlyMap<string, ReadonlySe
     const found = library.functions.filter((f) => f.name === name);
     if (!found.length) throw refuse("42883", `there is no function ${name}, or its schema is not on this user's search_path`);
     for (const f of found) {
-      if (f.extension) throw refuse("0A000", `${name} is an extension's, which a browser has with the extension: postgres(url, { pglite: { extensions } })`);
-      if (f.sql === null || !["sql", "plpgsql"].includes(f.language)) throw refuse("0A000", `${name} cannot run in a browser, which runs functions and procedures in SQL and PL/pgSQL`);
+      if (f.extension) throw refuse("0A000", `${name} is an extension's, which the local database has with the extension: postgres(url, { pglite: { extensions } })`);
+      if (f.sql === null || !["sql", "plpgsql"].includes(f.language)) throw refuse("0A000", `${name} cannot run in the local database, which runs functions and procedures in SQL and PL/pgSQL`);
       if (f.definer) throw refuse("42501", `${name} is security definer: it does what its user may not, so it stays on the server. Take it out of functions`);
       if (!f.trigger && !f.runs) throw refuse("42501", `${name} is not one this user may run`);
     }
@@ -99,7 +99,7 @@ export async function carried(user: Sql, columns: ReadonlyMap<string, ReadonlySe
     for (const r of v.reads) {
       const has = columns.get(r.oid);
       if (!has && !views.includes(r.oid)) throw refuse("42P01", `the view ${v.name} reads ${r.name}, which is not among the tables`);
-      if (has && r.column !== null && !has.has(r.column)) throw refuse("42703", `the view ${v.name} reads ${r.name}.${r.column}, which this user's browser is not sent`);
+      if (has && r.column !== null && !has.has(r.column)) throw refuse("42703", `the view ${v.name} reads ${r.name}.${r.column}, which this user is not sent`);
     }
     for (const c of v.calls) if (!named.has(c.oid)) throw refuse("42883", `the view ${v.name} calls ${c.name}, which is not among the functions`);
   }
@@ -130,7 +130,7 @@ export async function carried(user: Sql, columns: ReadonlyMap<string, ReadonlySe
   };
 }
 
-/** A trigger's function that leaves the row as it is where it needs what is not in the browser, a value only the server has among that: the server's own is still to see it. */
+/** A trigger's function that leaves the row as it is where it needs what is not in the local database, a value only the server has among that: the server's own is still to see it. */
 function yielding(sql: string, body: string): string {
   const at = sql.lastIndexOf(body);
   if (!body || at < 0) return sql;

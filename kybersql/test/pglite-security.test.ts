@@ -88,8 +88,8 @@ live("what one user wrote offline never goes out as the next", async (w) => {
   await ada.end();
   w.online();
   const bob = w.device("bob", { dataDir });
-  await until("the server turns it away", () => bob.status.status === "error");
-  assert.match(String(bob.status.error), /another user/);
+  await until("the server turns it away", () => bob.status === "error");
+  assert.match(String(bob.error), /another user/);
   assert.equal((await w.sql`select from lists`).length, 0);
   await bob.end();
   const again = w.device("ada", { dataDir });

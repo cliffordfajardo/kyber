@@ -6,7 +6,7 @@ import { CompiledQuery, type DatabaseConnection, type Dialect, PostgresAdapter, 
 import type { PgliteSql } from "./index.ts";
 import { type Connection, connection, quote } from "./sql.ts";
 
-/** The browser's one connection, as Kysely holds one: in a transaction from when it begins one until it ends it. */
+/** The local database's one connection, as Kysely holds one: in a transaction from when it begins one until it ends it. */
 class Held implements DatabaseConnection {
   readonly #on: Connection;
   #tx: string | undefined;
@@ -26,11 +26,11 @@ class Held implements DatabaseConnection {
     return { rows: rows as R[], ...(/^(INSERT|UPDATE|DELETE|MERGE)$/.test(rows.command) && { numAffectedRows: BigInt(rows.count) }) };
   }
   streamQuery(): never {
-    throw new Error("A browser has a query's rows at once: execute() it");
+    throw new Error("The local database has a query's rows at once: execute() it");
   }
 }
 
-/** A dialect for `new Kysely()` that runs on this browser's Postgres. `sql` is the app's, so `db.destroy()` does not end it. */
+/** A dialect for `new Kysely()` that runs on the local Postgres. `sql` is the app's, so `db.destroy()` does not end it. */
 export function dialect(sql: PgliteSql): Dialect {
   const on = (sql as unknown as { [connection]: Connection })[connection];
   const savepoint = (words: string) => async (held: Held, name: string) => void (await held.executeQuery(CompiledQuery.raw(`${words} ${quote(name)}`)));

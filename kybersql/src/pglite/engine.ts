@@ -242,7 +242,7 @@ export class Engine {
       if (this.#shape && this.#tag !== undefined) return;
       timer = setTimeout(() => {
         const { error } = this.#status;
-        reject(new ConnectionError("CONNECT_TIMEOUT", `This browser has never been synced, and could not reach ${this.#options.url} in ${initialSyncTimeout / 1000} s${error ? `: ${error.message}` : ""}`, error));
+        reject(new ConnectionError("CONNECT_TIMEOUT", `The local database has never been synced, and could not reach ${this.#options.url} in ${initialSyncTimeout / 1000} s${error ? `: ${error.message}` : ""}`, error));
       }, initialSyncTimeout);
     });
     try {
@@ -329,7 +329,7 @@ export class Engine {
     const late = new Promise<never>((_, reject) => {
       timer = setTimeout(() => {
         const { error } = this.#status;
-        reject(new ConnectionError("SYNC_TIMEOUT", `The browser did not sync within ${timeout} ms${error ? `: ${error.message}` : ""}`, error));
+        reject(new ConnectionError("SYNC_TIMEOUT", `The local database did not sync within ${timeout} ms${error ? `: ${error.message}` : ""}`, error));
       }, timeout);
     });
     let seq: number | undefined;
@@ -352,7 +352,7 @@ export class Engine {
     // Counted and cleared as one, so that a write made meanwhile is counted, or is refused with the tables gone.
     await this.#db.transaction(async (tx) => {
       const unsent = await this.#unsentIn(tx);
-      if (unsent && !force) throw Object.assign(new Error(`${unsent} of this browser's writes have not reached the server and would be lost. sql.forget({ force: true }) loses them`), { code: "UNSENT_WRITES" });
+      if (unsent && !force) throw Object.assign(new Error(`${unsent} local writes have not reached the server and would be lost. sql.forget({ force: true }) loses them`), { code: "UNSENT_WRITES" });
       await tx.exec(CLEAR);
       // A statement that already waits for this transaction to end would write where the next user reads.
       await tx.exec("set default_transaction_read_only = on");
@@ -632,7 +632,7 @@ export class Engine {
   #unmakeable(e: unknown): Error {
     const missing = /extension "([^"]+)" is not available/.exec((e as Error).message)?.[1];
     const error = translated(e) as PostgresError;
-    if (missing) error.message = `The server's tables use the extension ${missing}, which this browser has not been given: postgres(url, { pglite: { extensions: { ${missing} } } }), with PGlite's build of it`;
+    if (missing) error.message = `The server's tables use the extension ${missing}, which the local database has not been given: postgres(url, { pglite: { extensions: { ${missing} } } }), with PGlite's build of it`;
     return error;
   }
 
@@ -778,8 +778,8 @@ export class Engine {
 
 /** Why something that is on the server may not be here. */
 function absent(code: string, message: string): string {
-  if (code === "42P01" && /^relation .* does not exist$/.test(message)) return " in this browser: syncTables() names the tables and views it has, { tables }";
-  if (code === "42883" && /^function .* does not exist$/.test(message)) return " in this browser: syncTables() names the functions of yours it has, { functions }";
+  if (code === "42P01" && /^relation .* does not exist$/.test(message)) return " in the local database: syncTables() names the tables and views it has, { tables }";
+  if (code === "42883" && /^function .* does not exist$/.test(message)) return " in the local database: syncTables() names the functions of yours it has, { functions }";
   return "";
 }
 

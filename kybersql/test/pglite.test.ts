@@ -15,19 +15,19 @@ live("reads and writes go on with no network, and sync by themselves once it is 
   await ada.sync();
   await bob.sync();
   w.offline();
-  await until("ada knows", () => ada.status.status === "connecting");
+  await until("ada knows", () => ada.status === "connecting");
   await ada`insert into todos ${ada([{ list_id: id, title: "eggs" }, { list_id: id, title: "bread" }])}`;
   await ada`update todos set done = true where title = ${"milk"}`;
   await bob`insert into todos ${bob({ list_id: id, title: "salt" })}`;
   assert.deepEqual(await titles(ada), ["bread", "eggs", "milk"]);
   assert.deepEqual([...(await ada`select count(*)::int as n from todos join lists on lists.id = list_id where done`)], [{ n: 1 }]);
   assert.equal((await w.sql`select from todos`).length, 1);
-  await until("both are counted", () => ada.status.unsent === 2);
+  await until("both are counted", () => ada.unsent === 2);
   w.online();
   const all = ["bread", "eggs", "milk", "salt"];
   await until("ada has bob's", async () => String(await titles(ada)) === String(all));
   await until("bob has ada's", async () => String(await titles(bob)) === String(all));
-  await until("nothing is left", () => ada.status.unsent === 0 && ada.status.status === "live" && ada.status.error === undefined);
+  await until("nothing is left", () => ada.unsent === 0 && ada.status === "live" && ada.error === undefined);
   assert.deepEqual((await w.sql`select title, done from todos order by title`).map((t) => [t.title, t.done]), all.map((t) => [t, t === "milk"]));
 });
 
@@ -43,7 +43,7 @@ live("a connection that went quiet without closing is given up: after a write it
     await ada`insert into todos ${ada({ list_id: id, title: "mine" })}`;
     await ada.sync();
     assert.deepEqual(await titles(ada), ["mine", "theirs"]);
-    assert.equal(ada.status.error, undefined);
+    assert.equal(ada.error, undefined);
 
     w.net.mute("ada");
     await w.sql`insert into todos (list_id, title) values (${id}, 'later')`;
@@ -83,7 +83,7 @@ live("a device closed and opened again with no network has its rows and its unse
   await first.end();
   const second = w.device("ada", { dataDir });
   assert.deepEqual(await titles(second), ["offline"]);
-  await until("the unsent write is counted", () => second.status.unsent === 1);
+  await until("the unsent write is counted", () => second.unsent === 1);
   w.online();
   await second.sync();
   assert.equal((await w.sql`select from todos where title = 'offline'`).length, 1);
@@ -112,7 +112,7 @@ live("a write whose answer was lost is made once", async (w) => {
   await ada.sync();
   assert.deepEqual((await w.sql`select op, title from writes order by at`).map((r) => [r.op, r.title]), [["INSERT", "once"], ["UPDATE", "twice?"]]);
   assert.deepEqual(await titles(ada), ["twice?"]);
-  assert.equal(ada.status.unsent, 0);
+  assert.equal(ada.unsent, 0);
 });
 
 live("a write that arrives again while the first copy is still being made is made once", async (w) => {
@@ -299,7 +299,7 @@ live("forget() keeps what is unsent unless it is forced to lose it, then leaves 
   await assert.rejects(ada.forget(), { code: "UNSENT_WRITES" });
   assert.equal((await ada`select from lists`).length, 1);
   await ada.forget({ force: true });
-  assert.equal(ada.status.status, "closed");
+  assert.equal(ada.status, "closed");
   await assert.rejects(async () => await ada`select 1`, { name: "ConnectionError" });
   const again = w.device("ada", { dataDir, initialSyncTimeout: 300 });
   await assert.rejects(async () => await again`select from lists`, { code: "CONNECT_TIMEOUT" });
@@ -359,7 +359,7 @@ live("whatever the network does, every device and the server come to the same ro
   const truth = [...(await w.sql.unsafe(text))];
   for (const [i, d] of devices.entries()) {
     assert.deepEqual([...(await d.unsafe(text))], truth, `${users[i]}, seed ${said}`);
-    assert.deepEqual([d.status.unsent, (await d`select from kybersql.changes`).length, (await d`select from kybersql.base`).length], [0, 0, 0], `seed ${said}`);
+    assert.deepEqual([d.unsent, (await d`select from kybersql.changes`).length, (await d`select from kybersql.base`).length], [0, 0, 0], `seed ${said}`);
   }
   assert.deepEqual([...(await w.sql`select title from writes where op = 'INSERT' group by title having count(*) > 1`)], [], `seed ${said}`);
   assert.deepEqual(problems, [], `seed ${said}`);

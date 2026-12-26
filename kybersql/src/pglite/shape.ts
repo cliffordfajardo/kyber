@@ -1,14 +1,14 @@
-// The served tables as a browser is to make them, read from the server's catalog as the user.
+// The served tables as a local database is to make them, read from the server's catalog as the user.
 import { createHash } from "node:crypto";
 import type { PendingQuery, Sql } from "../compat.ts";
 import { carried, readsSession, refuse, texts } from "./library.ts";
 import { literal, quote, rewritten } from "./sql.ts";
 import type { ColumnShape, Shape, TableShape } from "./wire.ts";
 
-/** What the browser is given of a table. Nothing of it can be written until the route says what. */
+/** What a user is given of a table. Nothing of it can be written until the route says what. */
 export interface SyncedTable {
   /**
-   * Whose rows they are, as a condition: ``{ where: sql`owner = ${userId}` }``. It works as a policy's `using` does. A browser
+   * Whose rows they are, as a condition: ``{ where: sql`owner = ${userId}` }``. It works as a policy's `using` does. A user
    * is sent the rows it holds for, may change only those, and may not leave one that it does not hold for. A table with
    * row-level security needs none. There, one says which of the user's rows to send, ``{ where: sql`not archived` }``,
    * and what they may write is the policies' to say.
@@ -16,7 +16,7 @@ export interface SyncedTable {
   where?: PendingQuery<any>;
   /** Everyone's to read, and nobody's to write: for a table that has no row-level security and needs none. */
   public?: true;
-  /** The columns a browser is sent, its key among them. Without it, every column the user may read. */
+  /** The columns a user is sent, its key among them. Without it, every column they may read. */
   columns?: readonly string[];
   /**
    * The columns a user may write, in the rows they may write. With them, a user may add rows too: a new row's key is
@@ -26,7 +26,7 @@ export interface SyncedTable {
   /** Users may delete the rows they may write. */
   deletable?: boolean;
 }
-/** Which tables a browser holds, and views on them: by name, to read, or by name with what each is given. */
+/** Which tables a local database holds, and views on them: by name, to read, or by name with what each is given. */
 export type Synced = readonly string[] | Record<string, SyncedTable>;
 interface Text {
   text: string;
@@ -204,11 +204,11 @@ function conditionOf(name: string, { where }: SyncedTable, { rls }: Row): Text |
 /** A query's text with its parameters numbered after `by` others: a `$1` in a string, a name or a comment is none. */
 export const renumbered = (text: string, by: number): string => rewritten(text, (piece) => piece, (words) => words.replace(/(?<![\w$])\$(\d+)/g, (_, n) => `$${Number(n) + by}`));
 
-/** Reads the served tables as the user, and refuses what a browser could not hold or nothing says whose it is. */
+/** Reads the served tables as the user, and refuses what a local database could not hold or nothing says whose it is. */
 export async function served(user: Sql, tables: Synced, functions: readonly string[] = []): Promise<Served> {
   if (!isNames(functions)) throw new TypeError('syncTables(): functions is a list of names: ["touch"]');
   const asked: [string, SyncedTable][] = Array.isArray(tables) ? tables.map((t) => [t, {}]) : Object.entries((tables ?? {}) as Record<string, SyncedTable>).map(([name, of]) => [name, given(name, of)]);
-  if (!asked.length) throw new TypeError('syncTables() takes the tables a browser holds: ["lists"], or { todos: { writable: ["title"] } }');
+  if (!asked.length) throw new TypeError('syncTables() takes the tables a local database holds: ["lists"], or { todos: { writable: ["title"] } }');
   const read = await Promise.all(
     asked.map(async ([name, of]) => {
       const [found] = await texts(user, CATALOG, [name]);
@@ -222,13 +222,13 @@ export async function served(user: Sql, tables: Synced, functions: readonly stri
     if (!row.columns.some((c) => c.readable)) throw refuse("42501", `${row.role} may not read the view ${name}`);
   }
   const rows = read.filter(({ row }) => row.kind !== "v").map((r) => ({ ...r, where: conditionOf(r.name, r.of, r.row) }));
-  if (!rows.length) throw new TypeError("syncTables() takes the tables a browser holds, beside the views on them");
+  if (!rows.length) throw new TypeError("syncTables() takes the tables a local database holds, beside the views on them");
 
   const extensions = new Map<string, { name: string; schema: string }>();
   const enums = new Map<string, { schema: string; name: string; labels: string[] }>();
-  /** What a column's own expression comes to depends on which functions a browser has. */
+  /** What a column's own expression comes to depends on which functions a local database has. */
   const expressed: { column: ColumnShape; of: Column; visible: Visible; writable: boolean; defaults: boolean }[] = [];
-  /** The columns a browser has of each table, by its oid. */
+  /** The columns a local database has of each table, by its oid. */
   const has = new Map<string, Visible>();
 
   const out = rows.map(({ row, name, of, where }): ServedTable => {
@@ -236,7 +236,7 @@ export async function served(user: Sql, tables: Synced, functions: readonly stri
     if (row.policies && !row.rls) throw refuse("42501", `${name} has row-level security, which ${row.role} goes past. Give a client its policies apply to: { client: sql.as({ role, settings }) }`);
     if (!row.policies && !where && !of.public)
       throw refuse("42501", `nothing says whose the rows of ${name} are. Say so here, { ${name}: { where: sql\`owner = \${userId}\` } }, or that they are everyone's to read, { ${name}: { public: true } }, or turn on row-level security for it`);
-    if (!row.styles) throw refuse("22023", "a browser reads dates as Postgres's ISO DateStyle and the postgres IntervalStyle write them: set both on the database or the role");
+    if (!row.styles) throw refuse("22023", "the local database reads dates as Postgres's ISO DateStyle and the postgres IntervalStyle write them: set both on the database or the role");
     if (!row.key) throw refuse("42P16", `nothing tells the rows of ${name} apart, so a change made offline could reach the wrong one. Give it a key: alter table ${name} add column id uuid primary key default gen_random_uuid()`);
     for (const n of of.columns ?? []) {
       const c = row.columns.find((c) => c.name === n);
@@ -259,7 +259,7 @@ export async function served(user: Sql, tables: Synced, functions: readonly stri
     const shaped = known.map((c): ColumnShape => {
       if (c.extension) extensions.set(c.extension.name, c.extension);
       else if (c.enum) enums.set(`${c.enum.schema}.${c.enum.name}`, c.enum);
-      else if (!c.builtin) throw refuse("0A000", `${name}.${c.name} is of type ${c.type}, a type of this database's own that a browser cannot make. Name the others: { ${name}: { columns: [${known.filter((k) => k !== c).map((k) => JSON.stringify(k.name)).join(", ")}] } }`);
+      else if (!c.builtin) throw refuse("0A000", `${name}.${c.name} is of type ${c.type}, a type of this database's own that the local database cannot make. Name the others: { ${name}: { columns: [${known.filter((k) => k !== c).map((k) => JSON.stringify(k.name)).join(", ")}] } }`);
       const column: ColumnShape = { name: c.name, type: c.type, ...(c.sorted && { sorted: true }), notNull: c.not_null };
       if (c.generated) column.generated = null;
       else if (!c.insertable || (c.sequence && !writable.length)) column.later = true;
@@ -304,7 +304,7 @@ export async function served(user: Sql, tables: Synced, functions: readonly stri
           if (c.domain && library.domains.has(c.domain)) column.domain = c.domain;
           // Only a trigger of the app's adds a row to a table nobody writes, and only a foreign key gives one a default.
           const added = library.triggers.length > 0;
-          // Such a row has an id of the browser's own until the server's row comes.
+          // Such a row has an id of the local database's own until the server's row comes.
           if (c.sequence && !writable && added) (column.default = `(- nextval('kybersql.writes'))::${c.type}`), (column.moves = true), delete column.later;
           if (c.expression === null || c.sequence || column.later) return;
           if (!c.generated && !writable && !added && !defaults) return void (column.later = true);
@@ -327,21 +327,21 @@ export async function served(user: Sql, tables: Synced, functions: readonly stri
         for (const c of out[i]!.adds ? out[i]!.columns : [])
           if (c.later && row.key!.includes(c.name) && !out[i]!.writable.includes(c.name))
             throw row.columns.find((r) => r.name === c.name)!.insertable
-              ? refuse("42883", `a new row of ${name} has its key from the browser, which cannot work out ${c.name}'s default: name the function it calls in functions, or list ${c.name} in writable`)
-              : refuse("42501", `a new row of ${name} has its key from the browser, and ${row.role} may not insert it: grant insert (${c.name}) on ${name} to ${row.role}`);
-      // What only the server's trigger fills in, a browser is not to be asked for.
+              ? refuse("42883", `a new row of ${name} has its key from the local database, which cannot work out ${c.name}'s default: name the function it calls in functions, or list ${c.name} in writable`)
+              : refuse("42501", `a new row of ${name} has its key from the local database, and ${row.role} may not insert it: grant insert (${c.name}) on ${name} to ${row.role}`);
+      // What only the server's trigger fills in, a local database is not to be asked for.
       rows.forEach(({ row }, i) => {
         if (library.filled.has(row.oid)) for (const c of out[i]!.columns) if (c.notNull && c.default === undefined && !c.ids && c.generated === undefined && !row.key!.includes(c.name)) c.later = true;
       });
       const also = rows.flatMap(({ row }, i) =>
         (row.also ?? []).filter((a) => sees(has.get(row.oid), a.uses) && runs(a.calls) && (a.target === null || sees(has.get(a.target), a.there)) && (a.kind !== "c" || out[i]!.writable.length)),
       );
-      // The server gives such a column another value than the browser did, and what refers to the row by it would refer to none.
+      // The server gives such a column another value than the local database did, and what refers to the row by it would refer to none.
       for (const [i, { row }] of rows.entries())
         for (const { target, there, sql } of row.also ?? []) {
           const to = out[i]!.writable.length && target !== null ? rows.findIndex((r) => r.row.oid === target) : -1;
           const made = to < 0 ? undefined : out[to]!.columns.find((c) => there.includes(c.name) && c.moves && !out[to]!.key.includes(c.name) && !out[to]!.writable.includes(c.name));
-          if (made && out[to]!.writable.length) throw refuse("42501", `${rows[i]!.name} refers to ${rows[to]!.name} by ${made.name}, which a new row is given by its default, once in the browser and again on the server: list ${made.name} in ${rows[to]!.name}'s writable, so that it is the same one (${sql})`);
+          if (made && out[to]!.writable.length) throw refuse("42501", `${rows[i]!.name} refers to ${rows[to]!.name} by ${made.name}, which a new row is given by its default, once locally and again on the server: list ${made.name} in ${rows[to]!.name}'s writable, so that it is the same one (${sql})`);
         }
       const shape = {
         search_path: rows[0]!.row.search_path,
@@ -359,7 +359,7 @@ export async function served(user: Sql, tables: Synced, functions: readonly stri
   };
 }
 
-/** The columns a browser has of a table. `whole`: all it has. */
+/** The columns a local database has of a table. `whole`: all it has. */
 type Visible = ReadonlySet<string> & { whole: boolean };
 const sees = (visible: Visible | undefined, uses: string[]) => visible !== undefined && uses.every((c) => (c === "" ? visible.whole : visible.has(c)));
 /** Whether a column's default is another value each time. */
