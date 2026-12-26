@@ -179,6 +179,22 @@ live("two users who change different columns of a row both keep their change, an
   assert.deepEqual(conflicts, [{ table: "public.todos", key: { id: todo!.id }, columns: { title: { mine: "from bob", theirs: "from ada" } } }]);
 });
 
+live("a conflict names what this device wrote to the column, whichever of the transaction's writes to the row did", async (w) => {
+  const conflicts: Conflict[] = [];
+  const ada = w.device("ada", { onConflict: (c) => conflicts.push(c) });
+  await list(ada);
+  await ada.sync();
+  w.offline();
+  await ada.begin(async (tx) => {
+    await tx`update lists set title = 'mine'`;
+    await tx`update lists set shared = false`;
+  });
+  await w.sql`update lists set title = 'theirs'`;
+  w.online();
+  await ada.sync();
+  assert.deepEqual(conflicts.map((c) => c.columns), [{ title: { mine: "mine", theirs: "theirs" } }]);
+});
+
 live('conflict: "refuse" refuses the second write whole, and undoes it', async (w) => {
   w.options = { conflict: "refuse" };
   const refused: RefusedWrite[] = [];
@@ -274,6 +290,27 @@ live("forget() keeps what is unsent unless it is forced to lose it, then leaves 
   await assert.rejects(async () => await ada`select 1`, { name: "ConnectionError" });
   const again = w.device("ada", { dataDir, initialSyncTimeout: 300 });
   await assert.rejects(async () => await again`select from lists`, { code: "CONNECT_TIMEOUT" });
+});
+
+live("a write made as forget() runs is refused or kept, never lost, and the next user finds no table of the last one's", async (w) => {
+  const dataDir = dir();
+  const ada = w.device("ada", { dataDir });
+  await ada.sync();
+  await ada.unsafe("create table drafts (body text); create schema mine; create table mine.notes (body text)");
+  w.offline();
+  // Whichever comes first: a write that was made keeps forget() from running, and one that comes too late is told so.
+  const write = (title: string) => ada`insert into lists ${ada({ title })}`.execute();
+  const [before, gone, after] = await Promise.allSettled([write("before"), ada.forget(), write("after")]);
+  const kept = [before, after].filter((x) => x.status === "fulfilled").length;
+  assert.equal(gone.status, kept ? "rejected" : "fulfilled");
+  if (kept) {
+    assert.equal((await ada`select from lists`).length, kept);
+    await ada.forget({ force: true });
+  }
+  const bob = w.device("bob", { dataDir });
+  w.online();
+  await bob.sync();
+  for (const table of ["drafts", "mine.notes"]) await assert.rejects(async () => await bob.unsafe(`select from ${table}`), { code: "42P01" });
 });
 
 live("whatever the network does, every device and the server come to the same rows, and no write is made twice", async (w) => {

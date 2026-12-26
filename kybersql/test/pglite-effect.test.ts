@@ -66,7 +66,7 @@ test("a parameter is on a device what @effect/sql-pg binds it as, and one it ref
     [null, "text"], [undefined, "int"], ["7"], ["7", "int"], ['{"k":1}', "jsonb"], ['"x"', "json"], ["null", "jsonb"],
     [["a", 'b "c"', "\\", "NULL", null], "text[]"], [[1, null, 2]], [[1, undefined]], [[true]], [[at]], [[span]], [[1n]], [[], "int[]"], [[1, 1.5]], [[1, "x"]], [[[1, 2]]], [{ a: 1 }], [[{ a: 1 }]],
     [PgTypes.text("hi")], [PgTypes.text(null)], [PgTypes.int2(1)], [PgTypes.uuid("6f2c1c1e-98b1-4e04-aba8-38f5b68f92e8")], [PgTypes.jsonb({ k: [1, "x"] })], [PgTypes.jsonb("x")], [PgTypes.json(null)], [PgTypes.float8(-0)], [PgTypes.numeric("1.50")],
-    [PgTypes.date("2026-01-01")], [PgTypes.time(36_000_123_456n)], [PgTypes.timestamp(at)], [PgTypes.timestamptz(at.getTime())], [PgTypes.timestamptz(-Infinity)], [PgTypes.interval(span)], [PgTypes.bytea(new Uint8Array([1]))],
+    [PgTypes.date("2026-01-01")], [PgTypes.date("0000-01-01")], [PgTypes.date("-0043-03-15")], [PgTypes.date("infinity")], [PgTypes.timestamp(1700000000123.5)], [PgTypes.timestamptz(-1.0005)], [PgTypes.time(36_000_123_456n)], [PgTypes.timestamp(at)], [PgTypes.timestamptz(at.getTime())], [PgTypes.timestamptz(-Infinity)], [PgTypes.interval(span)], [PgTypes.bytea(new Uint8Array([1]))],
     [PgTypes.int4range(range)], [PgTypes.int4range({ ...range, lower: null })], [PgTypes.tstzrange({ ...range, lower: at, upper: Infinity })], [PgTypes.int4multirange([range, { ...range, lower: 7, upper: 9 }])], [PgTypes.int4multirange([])],
     [[PgTypes.text("a"), "b"]], [[PgTypes.uuid("6f2c1c1e-98b1-4e04-aba8-38f5b68f92e8")]], [[PgTypes.jsonb({ k: 1 })]],
   ];
@@ -115,6 +115,10 @@ test("Effect writes, fails, nests its transactions and batches on a device as on
       out.push(yield* failed(sql.batch([add(10), add(10)])));
       out.push(yield* sql.batch([sql`select set_config('app.org', 'acme', true)`, sql`select current_setting('app.org') as org`]));
       out.push(yield* failed(sql.withTransaction(Effect.andThen(sql.batch([add(11)]), Effect.fail("undone")))));
+      // A statement that cannot be sent keeps the whole batch back, and what failed was only the batch.
+      const invalid = sql.batch([add(12), sql`select ${new Date(NaN)}`]);
+      out.push(yield* sql.withTransaction(Effect.andThen(Effect.ignore(invalid), add(13))).pipe(Effect.exit, Effect.map(Exit.isSuccess)));
+      out.push(yield* sql.withTransaction(sql`show transaction_read_only`).pipe(Effect.provideService(SqlClient.BeginTransaction, "BEGIN READ\nONLY")));
       out.push(yield* Stream.runCollect(sql`select id from column_types order by id`.stream));
       out.push(Exit.hasDies(yield* Effect.exit(sql.withTransaction(first(watch(sql`select id from column_types`))))));
       return out;
@@ -147,6 +151,12 @@ test("a statement cannot end the transaction it is in, and its mode is a mode al
         yield* add;
         yield* sql`select * from nowhere`;
       })))));
+      yield* sql.withTransaction(Effect.ignore(sql.batch([add, sql.unsafe("commit")])));
+      // Interrupted, it is whole or undone all the same.
+      const three = sql.batch([1, 2, 3].map((id) => sql`insert into column_types (id) values (${id})`));
+      yield* sql.withTransaction(Effect.andThen(Effect.ignore(Effect.timeout(three, 0)), sql`select 1`));
+      assert.ok([0, 3].includes((yield* sql`select id from column_types`).length));
+      yield* sql`delete from column_types`;
       assert.ok(SqlError.isSqlError(yield* Effect.flip(sql.withTransaction(add).pipe(Effect.provideService(SqlClient.BeginTransaction, "BEGIN READ WRITE; COMMIT")))));
       assert.deepEqual(yield* sql`select id from column_types`, []);
     }),

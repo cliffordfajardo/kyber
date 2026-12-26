@@ -4,7 +4,7 @@
 // goes to all of them as an `EngineEvent`.
 import type { Extension, PGlite, Results, Transaction } from "@electric-sql/pglite";
 import { type Bound, ConnectionError, deferred, elementOf, type Field, PostgresError, serialize } from "./sql.ts";
-import { deleteRows, dropOf, emptyTable, insertRows, STORE, tableOf, tablesOf } from "./store.ts";
+import { CLEAR, deleteRows, dropOf, emptyTable, insertRows, STORE, tableOf, tablesOf } from "./store.ts";
 import { type Answers, type Change, DEVICE, type Down, type Refusal, type Shape, SHAPE, type TableId, type TableShape, type Text, type Up, USER, type Write } from "./wire.ts";
 
 /**
@@ -341,10 +341,12 @@ export class Engine {
   }
 
   async #forget(force: boolean): Promise<void> {
-    await this.#count();
-    if (this.#status.unsent && !force) throw Object.assign(new Error(`${this.#status.unsent} of this device's writes have not reached the server and would be lost. sql.forget({ force: true }) loses them`), { code: "UNSENT_WRITES" });
-    if (this.#shape) for (const statement of dropOf(this.#shape)) await this.#db.exec(statement);
-    await this.#db.exec("drop schema kybersql cascade");
+    // Counted and cleared as one, so that a write made meanwhile is counted, or is refused with the tables gone.
+    await this.#db.transaction(async (tx) => {
+      const unsent = await this.#unsentIn(tx);
+      if (unsent && !force) throw Object.assign(new Error(`${unsent} of this device's writes have not reached the server and would be lost. sql.forget({ force: true }) loses them`), { code: "UNSENT_WRITES" });
+      await tx.exec(CLEAR);
+    });
     await this.close();
     const { dataDir } = this.#options;
     const { indexedDB } = globalThis as { indexedDB?: { deleteDatabase(name: string): { onsuccess: unknown; onerror: unknown; onblocked: unknown } } };
@@ -391,9 +393,12 @@ export class Engine {
     this.#emit({ event: "status", status: now });
   }
 
+  async #unsentIn(db: PGlite | Transaction): Promise<number> {
+    return (await db.query<{ n: number }>("select count(distinct seq)::int as n from kybersql.changes where seq > $1", [this.#settled])).rows[0]!.n;
+  }
+
   async #count(): Promise<void> {
-    const [row] = (await this.#db.query<{ n: number }>("select count(distinct seq)::int as n from kybersql.changes where seq > $1", [this.#settled])).rows;
-    this.#say({ unsent: row!.n });
+    this.#say({ unsent: await this.#unsentIn(this.#db) });
   }
 
   /** Every refusal no tab has been told of. One stays until a tab says it heard. */
@@ -684,8 +689,9 @@ export class Engine {
           await tx.query("delete from kybersql.changes where seq = $1", [seq]);
         });
       for (const c of conflicts ?? []) {
-        const mine = [...write.changes].reverse().find((x) => x.table === c.table && String(x.key) === String(c.key));
-        const own = this.#typed(c.table, Object.fromEntries(Object.keys(c.columns).map((n) => [n, mine?.new?.[n] ?? null])));
+        // Every value the transaction gave the row, the last of each column's: it may have written it more than once.
+        const mine = Object.assign({}, ...write.changes.filter((x) => x.table === c.table && String(x.key) === String(c.key)).map((x) => x.new));
+        const own = this.#typed(c.table, Object.fromEntries(Object.keys(c.columns).map((n) => [n, mine[n] ?? null])));
         const theirs = this.#typed(c.table, c.columns);
         this.#emit({ event: "conflict", conflict: { table: c.table, key: this.#key(c.table, c.key), columns: Object.fromEntries(Object.keys(c.columns).map((n) => [n, { mine: own[n]!, theirs: theirs[n]! }])) } });
       }

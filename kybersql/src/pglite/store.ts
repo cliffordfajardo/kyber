@@ -65,7 +65,7 @@ begin
       for r in select c.kind, c.key, c.new, t.put, t.upd, t.del from kybersql.changes c join kybersql.tables t on t.id = c.tab where c.seq = s order by c.id loop
         if r.kind = 'insert' then execute r.put using r.new;
         elsif r.kind = 'delete' then execute r.del using r.key;
-        elsif r.upd is not null then execute r.upd using r.key, r.new;
+        else execute r.upd using r.key, r.new;
         end if;
       end loop;
     exception when others then
@@ -83,13 +83,13 @@ const keyOf = (t: TableShape, row: string) => `array[${t.key.map((k) => `${row}.
 const json = (columns: ColumnShape[], row: string) =>
   columns.length ? `jsonb_object(array[${columns.map((c) => literal(c.name)).join(", ")}], array[${columns.map((c) => `${row}.${quote(c.name)}::text`).join(", ")}])` : "'{}'::jsonb";
 
-function statements(t: TableShape): { put: string; upd: string | null; del: string; row: string } {
+function statements(t: TableShape): { put: string; upd: string; del: string; row: string } {
   const columns = held(t);
   const free = columns.filter((c) => !t.key.includes(c.name));
   return {
     put: `insert into ${named(t)} (${columns.map((c) => quote(c.name)).join(", ")}) values (${columns.map((c) => `($1->>${literal(c.name)})::${c.type}`).join(", ")})
       on conflict (${t.key.map(quote).join(", ")}) do ${free.length ? `update set ${free.map((c) => `${quote(c.name)} = excluded.${quote(c.name)}`).join(", ")}` : "nothing"}`,
-    upd: free.length ? `update ${named(t)} t set ${free.map((c) => `${quote(c.name)} = case when $2 ? ${literal(c.name)} then ($2->>${literal(c.name)})::${c.type} else t.${quote(c.name)} end`).join(", ")} where ${matches(t, "$1")}` : null,
+    upd: `update ${named(t)} t set ${columns.map((c) => `${quote(c.name)} = case when $2 ? ${literal(c.name)} then ($2->>${literal(c.name)})::${c.type} else t.${quote(c.name)} end`).join(", ")} where ${matches(t, "$1")}`,
     del: `delete from ${named(t)} t where ${matches(t, "$1")}`,
     row: `select ${json(columns, "t")} from ${named(t)} t where ${matches(t, "$1")}`,
   };
@@ -122,7 +122,7 @@ export function tablesOf(shape: Shape): string[] {
       const later = sent.filter((c) => c.later).map((c) => c.name);
       return [
         `create table ${named(t)} (${[...t.columns.map((c) => column(t, c)), `primary key (${t.key.map(quote).join(", ")})`].join(", ")})`,
-        `insert into kybersql.tables values (${[t.id, s.put, s.upd, s.del, s.row].map((x) => (x === null ? "null" : literal(x))).join(", ")})`,
+        `insert into kybersql.tables values (${[t.id, s.put, s.upd, s.del, s.row].map(literal).join(", ")})`,
         `create or replace function kybersql.capture_${i}() returns trigger language plpgsql as $capture$
         declare
           s bigint; k text[]; was text[]; n jsonb; o jsonb; d jsonb; cascaded bool := pg_trigger_depth() > 1;
@@ -130,25 +130,24 @@ export function tablesOf(shape: Shape): string[] {
           if tg_op = 'UPDATE' then
             k := ${keyOf(t, "new")}; was := ${keyOf(t, "old")};
             n := ${json(sent, "new")}; o := ${json(sent, "old")};
-            if k = was then
-              select jsonb_object_agg(e.key, e.value), jsonb_object_agg(e.key, o->e.key) into n, d from jsonb_each(n) e where e.value is distinct from o->e.key;
-              if n is null then return null; end if;
-            end if;
+            select jsonb_object_agg(e.key, e.value), jsonb_object_agg(e.key, o->e.key) into n, d from jsonb_each(n) e where e.value is distinct from o->e.key;
+            if n is null then return null; end if;
           elsif tg_op = 'INSERT' then k := ${keyOf(t, "new")}; n := ${json(sent, "new")};
           else was := ${keyOf(t, "old")}; o := ${json(sent, "old")};
           end if;
           select c.seq into s from kybersql.changes c where c.xid = pg_current_xact_id() limit 1;
           if s is null then update kybersql.device set seq = seq + 1 returning seq into s; end if;
           if tg_op <> 'INSERT' then insert into kybersql.base values (${literal(t.id)}, was, ${json(held(t), "old")}) on conflict do nothing; end if;
-          if tg_op = 'UPDATE' and k = was then
-            insert into kybersql.changes (seq, tab, kind, key, new, old, cascaded) values (s, ${literal(t.id)}, 'update', k, n, d, cascaded);
+          if k is distinct from was and k is not null then insert into kybersql.base values (${literal(t.id)}, k, null) on conflict do nothing; end if;
+          if tg_op = 'UPDATE' then
+            insert into kybersql.changes (seq, tab, kind, key, new, old, cascaded) values (s, ${literal(t.id)}, 'update', was, n, d, cascaded);
+            -- The key it moved to is one the outbox touches too, and nothing the server is to be told twice.
+            if k <> was then insert into kybersql.changes (seq, tab, kind, key, new, cascaded) values (s, ${literal(t.id)}, 'update', k, '{}', true); end if;
+          elsif tg_op = 'DELETE' then
+            insert into kybersql.changes (seq, tab, kind, key, old, cascaded) values (s, ${literal(t.id)}, 'delete', was, o, cascaded);
           else
-            if tg_op <> 'INSERT' then insert into kybersql.changes (seq, tab, kind, key, old, cascaded) values (s, ${literal(t.id)}, 'delete', was, o, cascaded); end if;
-            if tg_op <> 'DELETE' then
-              ${later.length ? `n := n - array(select key from jsonb_each(n) where value = 'null' and key = any(array[${later.map(literal).join(", ")}]));` : ""}
-              insert into kybersql.base values (${literal(t.id)}, k, null) on conflict do nothing;
-              insert into kybersql.changes (seq, tab, kind, key, new, cascaded) values (s, ${literal(t.id)}, 'insert', k, n, cascaded);
-            end if;
+            ${later.length ? `n := n - array(select key from jsonb_each(n) where value = 'null' and key = any(array[${later.map(literal).join(", ")}]));` : ""}
+            insert into kybersql.changes (seq, tab, kind, key, new, cascaded) values (s, ${literal(t.id)}, 'insert', k, n, cascaded);
           end if;
           perform pg_notify('kybersql', '');
           return null;
@@ -161,7 +160,13 @@ export function tablesOf(shape: Shape): string[] {
   ];
 }
 
-/** What takes them away again. */
+/** Takes everything here away, the app's own tables with it: the next to open this database is someone else. */
+export const CLEAR = `do $$ declare s text; begin
+  for s in select nspname from pg_namespace where nspname !~ '^pg_' and nspname <> 'information_schema' loop execute format('drop schema %I cascade', s); end loop;
+  create schema public;
+end $$`;
+
+/** What takes the server's tables away again. */
 export function dropOf(shape: Shape): string[] {
   return [
     ...shape.tables.map((t) => `drop table if exists ${named(t)} cascade`),

@@ -18,7 +18,7 @@ import { decoderFor } from "../effect-values.ts";
 import { boundAs } from "./effect-params.ts";
 import type { RawResult } from "./engine.ts";
 import type { PgliteSql } from "./index.ts";
-import { type Built, type Connection, connection } from "./sql.ts";
+import { type Built, type Connection, connection, controls } from "./sql.ts";
 
 /** The options of @effect/sql-pg's `PgClient.layer()` that say how names are written. */
 export interface LayerOptions {
@@ -147,13 +147,13 @@ class Held implements SqlConnection.Connection {
 
   /** What was read and what it is made into are one attempt: a value that cannot be read fails the statement. */
   #run<A>(operation: string, sql: string, params: readonly unknown[], read: (raw: RawResult) => A) {
-    return attempt(operation, async () => read(await this.#send(sql, params)));
+    return attempt(operation, async () => read(await this.#send(built(sql, params))));
   }
 
-  async #send(sql: string, params: readonly unknown[]): Promise<RawResult> {
+  async #send(statement: Built): Promise<RawResult> {
     const tx = await this.#tx;
     try {
-      return await this.#on.run(built(sql, params), tx);
+      return await this.#on.run(statement, tx);
     } catch (e) {
       if (isClosed(e)) this.#over = true;
       throw e;
@@ -181,21 +181,17 @@ class Held implements SqlConnection.Connection {
   }
   /** All of them or none, as @effect/sql-pg sends them: in the transaction that is open, else in one of their own. */
   executeBatch(statements: ReadonlyArray<readonly [sql: string, params: readonly unknown[]]>) {
-    const all = async (on: Held, signal: AbortSignal) => {
-      const results: object[][] = [];
-      for (const [sql, params] of statements) {
-        signal.throwIfAborted();
-        results.push(rowsOf(await on.#send(sql, params)));
-      }
-      signal.throwIfAborted();
-      return results;
-    };
     return attempt("executeBatch", async (signal) => {
-      if (this.#tx) return all(this, signal);
+      // One that cannot be sent is found before any is, and they go together: what is caught or interrupted after that is Postgres's to undo.
+      const all = statements.map(([sql, params]) => built(sql, params));
+      if (all.some(({ text }) => controls(text, true))) throw new TypeError("A batch is one transaction, which no statement of it can end");
+      const sent = async (on: Held) => (await Promise.all(all.map((statement) => on.#send(statement)))).map((raw) => rowsOf(raw));
+      if (this.#tx) return sent(this);
       const own = new Held(this.#on);
       own.#tx = this.#on.begin("");
       try {
-        const results = await all(own, signal);
+        const results = await sent(own);
+        signal.throwIfAborted();
         await own.#end(true);
         return results;
       } finally {

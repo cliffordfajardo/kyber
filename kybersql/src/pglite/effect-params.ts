@@ -3,7 +3,7 @@
 // src/effect-values.ts is the other way: Postgres's text as the value Effect's codec makes of it.
 import { arrayOf, type Bound, elementOf } from "./sql.ts";
 
-const [BOOL, BYTEA, INT8, INT4, TEXT, JSON_, FLOAT8, TIME, TIMESTAMPTZ, INTERVAL, JSONB] = [16, 17, 20, 23, 25, 114, 701, 1083, 1184, 1186, 3802];
+const [BOOL, BYTEA, INT8, INT4, TEXT, JSON_, FLOAT8, DATE, TIME, TIMESTAMPTZ, INTERVAL, JSONB] = [16, 17, 20, 23, 25, 114, 701, 1082, 1083, 1184, 1186, 3802];
 
 /** What `PgTypes.uuid(…)` and its like make: a value with its type named. */
 const PARAMETER = "~@effect/sql-pg/PgTypes/Parameter";
@@ -53,14 +53,20 @@ function typedArray(xs: readonly unknown[]): { oid: number; value: unknown[] } {
 const quoted = (text: string) => `"${text.replace(/[\\"]/g, "\\$&")}"`;
 const two = (n: bigint) => String(n).padStart(2, "0");
 
-/** An instant, in milliseconds. JavaScript writes a year before 1 or after 9999 as Postgres does not. */
+/** A date, or an instant, with its year as Postgres writes it: ISO's year 0 is 1 BC, and one after 9999 has no sign. */
+function dated(iso: string): string {
+  const [, year, rest] = /^([+-]?\d{4,})(-.*)$/.exec(iso) ?? [];
+  const n = Number(year);
+  if (year === undefined || (n > 0 && !/^[+-]/.test(year))) return iso;
+  return n > 0 ? `${n}${rest}` : `${String(1 - n).padStart(4, "0")}${rest} BC`;
+}
+
+/** An instant in milliseconds, to its microsecond, which a Date does not hold. */
 function instant(ms: number): string {
   if (Math.abs(ms) === Infinity) return ms > 0 ? "infinity" : "-infinity";
-  const iso = new Date(ms).toISOString();
-  const [, year, rest] = /^([+-]\d{6})(.*)$/.exec(iso) ?? [];
-  if (year === undefined) return iso;
-  const n = Number(year);
-  return n > 0 ? `${n}${rest}` : `${String(1 - n).padStart(4, "0")}${rest} BC`;
+  const micros = Math.trunc(ms * 1000);
+  const whole = Math.floor(micros / 1000);
+  return dated(new Date(whole).toISOString().replace("Z", `${String(micros - whole * 1000).padStart(3, "0")}Z`));
 }
 
 /** The ranges of instants, whose bounds may be milliseconds, and their multiranges. */
@@ -78,6 +84,7 @@ function textOf(x: any, oid: number): string {
   if (x instanceof Date) return instant(x.getTime());
   if (x instanceof Uint8Array || x instanceof Int8Array) return `\\x${Array.from(x, (b) => (b & 255).toString(16).padStart(2, "0")).join("")}`;
   if (typeof x === "number" && (oid === 1114 || oid === TIMESTAMPTZ)) return instant(x);
+  if (typeof x === "string" && oid === DATE) return dated(x);
   if (typeof x === "bigint" && oid === TIME) return `${two(x / 3_600_000_000n)}:${two((x / 60_000_000n) % 60n)}:${two((x / 1_000_000n) % 60n)}.${String(x % 1_000_000n).padStart(6, "0")}`;
   if (typeof x === "object" && isInterval(x)) return `${x.months} months ${x.days} days ${x.microseconds} microseconds`;
   if (typeof x === "object" && has(x, "lower", "upper", "lowerInclusive", "upperInclusive")) {

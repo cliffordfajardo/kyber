@@ -481,7 +481,7 @@ const settled = async (x: unknown): Promise<unknown> => (Array.isArray(x) ? Prom
 type Scoped = (sql: TransactionSql) => unknown;
 const rolledBack = () => generic("TRANSACTION_ROLLED_BACK", "The query was not sent, the transaction was rolled back with sql.rollback()");
 /** A transaction's mode, its words alone. */
-const normal = (mode: string) => mode.toLowerCase().replace(/[^a-z ]/g, "").replace(/\s+/g, " ").trim();
+const normal = (mode: string) => mode.toLowerCase().replace(/[^a-z\s]/g, "").replace(/\s+/g, " ").trim();
 
 /** The engine itself, where there is no other tab to share it with. */
 function inProcess(engine: Engine): Host {
@@ -642,6 +642,7 @@ class Watch<R> {
   initialData: any = [];
   #ids: string[] = [];
   #sigs: string[] = [];
+  #columns = "";
   #failure: { e: unknown } | undefined;
   /** The run in flight, and whether something was committed since it began. */
   #running: Promise<void> | undefined;
@@ -702,8 +703,11 @@ class Watch<R> {
     const { result } = this.#decode;
     const key = this.#options.key as ((row: R) => unknown) | undefined;
     const old: R[] = this.data;
-    const [oldIds, oldSigs] = [this.#ids, this.#sigs];
     const sigs = raw.rows.map((r) => JSON.stringify(r));
+    // The server may have given a column another type, and the same text is then another value. A type of its own is read by its elements alone.
+    const columns = JSON.stringify(raw.fields.map(([name, ...types]) => [name, ...types.map((oid) => Math.min(oid, 16384))]));
+    const [oldIds, oldSigs] = [this.#ids, columns === this.#columns ? this.#sigs : this.#sigs.map(() => "")];
+    this.#columns = columns;
     if (result) {
       const same = this.status === "live" && sigs.length === oldSigs.length && sigs.every((s, i) => s === oldSigs[i]);
       this.#sigs = sigs;

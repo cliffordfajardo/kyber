@@ -96,6 +96,45 @@ live("a delete that cascades here cascades there, and an upsert, a changed key a
   await assert.rejects(async () => await ada`truncate todos cascade`, { code: "0A000" });
 });
 
+live("a changed key is an update there too: rows the device does not hold still refer to it, and a refusal puts it back", async (w) => {
+  w.tables = ["lists"];
+  const refused: RefusedWrite[] = [];
+  const ada = w.device("ada", { onRefused: (r) => void refused.push(r) });
+  const [id, moved, free] = [await list(ada), crypto.randomUUID(), crypto.randomUUID()];
+  await ada.sync();
+  await w.as("ada")`insert into todos ${w.sql({ list_id: id, title: "unseen" })}`;
+  w.offline();
+  await ada`update lists set id = ${moved}`;
+  await ada`insert into lists ${ada({ id: free, title: "free" })}`;
+  await ada`update lists set id = ${id}, title = 'back' where id = ${free}`;
+  assert.deepEqual((await ada`select id, title from lists order by title`).map((l) => [l.id, l.title]), [[id, "back"], [moved, "home"]]);
+  // What the server sends meanwhile goes beneath them.
+  w.online();
+  await ada.sync();
+  assert.deepEqual(refused.map((r) => [r.code, r.writes.map((x) => x.kind)]), [["23503", ["update"]], ["23505", ["update"]]]);
+  const rows = [[id, "home"], [free, "free"]].sort();
+  assert.deepEqual((await ada`select id, title from lists`).map((l) => [l.id, l.title]).sort(), rows);
+  assert.deepEqual((await w.sql`select id, title from lists`).map((l) => [l.id, l.title]).sort(), rows);
+  assert.equal((await w.sql`select from todos`).length, 1);
+});
+
+live("a live query reads a column by the type it has now, and says so", async (w) => {
+  const ada = w.device("ada");
+  await ada`insert into lists ${ada({ title: "1" })}`;
+  await ada.sync();
+  let told: unknown;
+  await using live = await ada`select title from lists`.watch({ onValue: (rows) => (told = rows[0]!.title) });
+  try {
+    w.offline();
+    await w.sql`alter table lists alter column title type int using title::int`;
+    w.online();
+    await live.sync();
+    assert.deepEqual([live.data[0]!.title, told], [1, 1]);
+  } finally {
+    await w.sql`alter table lists alter column title type text using title::text`;
+  }
+});
+
 live("rows with ids from a sequence are inserted with no network, by two devices, and never clash", async (w) => {
   const [one, two] = [w.device("ada"), w.device("ada")];
   await Promise.all([one.sync(), two.sync()]);
