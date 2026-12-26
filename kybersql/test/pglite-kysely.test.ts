@@ -6,7 +6,7 @@ import { live, liveQueries } from "../src/kysely.ts";
 import { dialect } from "../src/pglite/kysely.ts";
 import { sleep } from "./helpers.ts";
 import { tabs } from "./pglite-browser.ts";
-import { caught, kindsOf, ROWS } from "./pglite-kinds.ts";
+import { caught, columnTypesOf, ROWS } from "./pglite-column-types.ts";
 import { list, until, worldOf } from "./pglite-server.ts";
 
 const { live: test, dir } = await worldOf("kyber_test_pglite_kysely");
@@ -16,25 +16,25 @@ interface Database {
 }
 
 test("Kysely writes, reads, watches and undoes on a device as it does on a server", async (w) => {
-  const { ada, server } = await kindsOf(w);
+  const { ada, server } = await columnTypesOf(w);
   const run = async (db: Kysely<any>, sql: { watch: typeof ada.watch }) => {
     const { doc, docs, ...plain } = ROWS[0]!;
     const row = Object.fromEntries(Object.entries(plain).filter(([name]) => name !== "point"));
     const camel = db.withPlugin(new CamelCasePlugin());
-    const inserted = await camel.insertInto("kinds").values([{ ...row, doc: JSON.stringify(doc) }, { id: 2 }, { id: 3 }] as any).executeTakeFirstOrThrow();
-    const read = await camel.selectFrom("kinds").selectAll().orderBy("id").execute();
-    await using watched = await sql.watch(live(liveQueries(camel).selectFrom("kinds").selectAll().orderBy("id")));
+    const inserted = await camel.insertInto("column_types").values([{ ...row, doc: JSON.stringify(doc) }, { id: 2 }, { id: 3 }] as any).executeTakeFirstOrThrow();
+    const read = await camel.selectFrom("column_types").selectAll().orderBy("id").execute();
+    await using watched = await sql.watch(live(liveQueries(camel).selectFrom("column_types").selectAll().orderBy("id")));
     assert.deepEqual(structuredClone(watched.data), structuredClone(read));
-    const undone = await db.transaction().execute(async (tx) => (await tx.deleteFrom("kinds").execute(), await tx.selectFrom("nowhere").selectAll().execute())).catch(caught);
+    const undone = await db.transaction().execute(async (tx) => (await tx.deleteFrom("column_types").execute(), await tx.selectFrom("nowhere").selectAll().execute())).catch(caught);
     const tx = await db.startTransaction().setIsolationLevel("repeatable read").setAccessMode("read write").execute();
-    const deleted = await tx.deleteFrom("kinds").where("id", "=", 3).executeTakeFirstOrThrow();
+    const deleted = await tx.deleteFrom("column_types").where("id", "=", 3).executeTakeFirstOrThrow();
     const point = await tx.savepoint("one").execute();
     const failed = await point.selectFrom("nowhere").selectAll().execute().catch(caught);
     await point.rollbackToSavepoint("one").execute();
     const level = await k<{ transaction_isolation: string }>`show transaction_isolation`.execute(tx);
     await tx.commit().execute();
-    const updated = await db.updateTable("kinds").set({ ok: true }).executeTakeFirstOrThrow();
-    const tables = (await db.introspection.getTables()).find((t) => t.name === "kinds")!.columns.map((x) => [x.name, x.dataType]);
+    const updated = await db.updateTable("column_types").set({ ok: true }).executeTakeFirstOrThrow();
+    const tables = (await db.introspection.getTables()).find((t) => t.name === "column_types")!.columns.map((x) => [x.name, x.dataType]);
     return { inserted, read, undone, deleted, failed, level: level.rows, updated, tables };
   };
   const theirs = await run(new Kysely({ dialect: new PostgresJSDialect({ postgres: server }) }), server as never);
@@ -43,7 +43,7 @@ test("Kysely writes, reads, watches and undoes on a device as it does on a serve
   assert.deepEqual(await run(db, ada), theirs);
   assert.equal(theirs.updated.numUpdatedRows, 2n);
   await db.destroy();
-  assert.equal((await ada`select from kinds`).length, 2);
+  assert.equal((await ada`select from column_types`).length, 2);
 });
 
 test("two tabs write through Kysely with no network, their transactions apart, and the server has each once", (w) =>

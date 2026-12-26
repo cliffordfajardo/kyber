@@ -7,7 +7,7 @@ import { live } from "../src/drizzle.ts";
 import { drizzle } from "../src/pglite/drizzle.ts";
 import { sleep } from "./helpers.ts";
 import { tabs } from "./pglite-browser.ts";
-import { caught, kinds, kindsOf, ROWS } from "./pglite-kinds.ts";
+import { caught, columnTypesOf, ROWS } from "./pglite-column-types.ts";
 import { list, until, worldOf } from "./pglite-server.ts";
 
 const { live: test, dir } = await worldOf("kyber_test_pglite_drizzle");
@@ -16,40 +16,47 @@ const lists = c.pgTable("lists", { id: c.uuid().primaryKey().defaultRandom(), ow
 const todos = c.pgTable("todos", { id: c.uuid().primaryKey().defaultRandom(), listId: c.uuid("list_id").notNull(), title: c.text().notNull(), done: c.boolean().notNull().default(false) });
 const schema = { lists, todos, ofList: relations(lists, ({ many }) => ({ todos: many(todos) })), ofTodo: relations(todos, ({ one }) => ({ list: one(lists, { fields: [todos.listId], references: [lists.id] }) })) };
 
+/** The table of pglite-column-types.ts. */
+const columnTypes = c.pgTable("column_types", {
+  id: c.integer().primaryKey(), stamp: c.timestamp(), zoned: c.timestamp({ mode: "string", withTimezone: true }), day: c.date(), dayDate: c.date("day_date", { mode: "date" }), time: c.time(), span: c.interval(),
+  stamps: c.timestamp().array(), days: c.date().array(), doc: c.jsonb(), docs: c.json().array(), exact: c.numeric(), exacts: c.numeric().array(), big: c.bigint({ mode: "bigint" }), long: c.bigint({ mode: "number" }),
+  float: c.doublePrecision(), words: c.text().array(), ok: c.boolean(), key: c.uuid(), point: c.point(),
+});
+
 test("Drizzle writes, reads, watches and undoes on a device as it does on a server", async (w) => {
-  const { ada, server } = await kindsOf(w);
-  const run = async (db: PostgresJsDatabase<{ kinds: typeof kinds }>, sql: { watch: typeof ada.watch }) => {
-    const inserted = await db.insert(kinds).values(ROWS).returning();
-    await using all = await sql.watch(live(db.select().from(kinds).orderBy(kinds.id)));
-    await using many = await sql.watch(live(db.query.kinds.findMany({ orderBy: kinds.id })));
-    await using first = await sql.watch(live(db.query.kinds.findFirst({ where: eq(kinds.id, 1) })));
-    await using none = await sql.watch(live(db.query.kinds.findFirst({ where: eq(kinds.id, 0) })));
+  const { ada, server } = await columnTypesOf(w);
+  const run = async (db: PostgresJsDatabase<{ columnTypes: typeof columnTypes }>, sql: { watch: typeof ada.watch }) => {
+    const inserted = await db.insert(columnTypes).values(ROWS).returning();
+    await using all = await sql.watch(live(db.select().from(columnTypes).orderBy(columnTypes.id)));
+    await using many = await sql.watch(live(db.query.columnTypes.findMany({ orderBy: columnTypes.id })));
+    await using first = await sql.watch(live(db.query.columnTypes.findFirst({ where: eq(columnTypes.id, 1) })));
+    await using none = await sql.watch(live(db.query.columnTypes.findFirst({ where: eq(columnTypes.id, 0) })));
     const watched = structuredClone([all.data, many.data, first.data, none.data]);
     assert.deepEqual(watched, [inserted, inserted, inserted[0], undefined]);
     return {
       inserted,
-      byDate: await db.select({ id: kinds.id, stamp: kinds.stamp }).from(kinds).where(eq(kinds.stamp, ROWS[0]!.stamp!)),
-      updated: await db.update(kinds).set({ doc: { z: [1] }, stamps: [new Date(5)] }).where(eq(kinds.id, 2)).returning({ doc: kinds.doc, stamps: kinds.stamps }),
-      prepared: await db.select().from(kinds).where(eq(kinds.id, d.placeholder("id"))).prepare("by_id").execute({ id: 3 }),
-      expression: await db.select({ n: count(), last: d<string>`max(${kinds.stamp})` }).from(kinds),
-      count: await db.$count(kinds, gt(kinds.id, 2)),
+      byDate: await db.select({ id: columnTypes.id, stamp: columnTypes.stamp }).from(columnTypes).where(eq(columnTypes.stamp, ROWS[0]!.stamp!)),
+      updated: await db.update(columnTypes).set({ doc: { z: [1] }, stamps: [new Date(5)] }).where(eq(columnTypes.id, 2)).returning({ doc: columnTypes.doc, stamps: columnTypes.stamps }),
+      prepared: await db.select().from(columnTypes).where(eq(columnTypes.id, d.placeholder("id"))).prepare("by_id").execute({ id: 3 }),
+      expression: await db.select({ n: count(), last: d<string>`max(${columnTypes.stamp})` }).from(columnTypes),
+      count: await db.$count(columnTypes, gt(columnTypes.id, 2)),
       executed: [...(await db.execute(d`select 1 as one, ${"x"}::text as two`))],
       nested: await db.transaction(async (tx) => {
-        await tx.delete(kinds).where(eq(kinds.id, 5));
-        const inner = await tx.transaction(async (tx) => (await tx.delete(kinds), Promise.reject(new Error("inner")))).catch(caught);
-        return [inner, await tx.$count(kinds)];
+        await tx.delete(columnTypes).where(eq(columnTypes.id, 5));
+        const inner = await tx.transaction(async (tx) => (await tx.delete(columnTypes), Promise.reject(new Error("inner")))).catch(caught);
+        return [inner, await tx.$count(columnTypes)];
       }, { isolationLevel: "serializable" }),
-      rolledBack: await db.transaction(async (tx) => (await tx.delete(kinds), tx.rollback())).catch(caught),
-      failed: await db.insert(kinds).values({ id: 1 }).catch(caught),
-      left: await db.$count(kinds),
+      rolledBack: await db.transaction(async (tx) => (await tx.delete(columnTypes), tx.rollback())).catch(caught),
+      failed: await db.insert(columnTypes).values({ id: 1 }).catch(caught),
+      left: await db.$count(columnTypes),
     };
   };
-  const theirs = await run(onServer(server, { schema: { kinds } }), server as never);
+  const theirs = await run(onServer(server, { schema: { columnTypes } }), server as never);
   await server.end();
-  assert.deepEqual(await run(drizzle(ada, { schema: { kinds } }), ada), theirs);
+  assert.deepEqual(await run(drizzle(ada, { schema: { columnTypes } }), ada), theirs);
   assert.equal(theirs.left, ROWS.length - 1);
   // On a server Drizzle changes how the client it is given reads a date.
-  assert.ok((await ada`select stamp from kinds where id = 1`)[0]!.stamp instanceof Date);
+  assert.ok((await ada`select stamp from column_types where id = 1`)[0]!.stamp instanceof Date);
 });
 
 test("a live query tells its changes in Drizzle's rows, and one value as one", async (w) => {
