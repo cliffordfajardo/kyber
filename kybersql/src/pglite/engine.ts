@@ -4,8 +4,8 @@
 // goes to all of them as an `EngineEvent`.
 import type { Extension, PGlite, Results, Transaction } from "@electric-sql/pglite";
 import { type Bound, ConnectionError, deferred, elementOf, type Field, PostgresError, serialize } from "./sql.ts";
-import { CLEAR, deleteRows, dropOf, emptyTable, insertRows, STORE, tableOf, tablesOf } from "./store.ts";
-import { type Answers, type Change, DEVICE, type Down, type Refusal, type Shape, SHAPE, type TableId, type TableShape, type Text, type Up, USER, type Write } from "./wire.ts";
+import { CLEAR, deleteRows, dropOf, emptyTable, insertRows, STORE, plainer, tableOf, tablesOf, typesOf, waysOf } from "./store.ts";
+import { type Answers, type Change, DEVICE, type Down, type Made, type Refusal, type Shape, SHAPE, type TableId, type TableShape, type Text, type Up, USER, type Write } from "./wire.ts";
 
 /**
  * `live`: the device follows the server. `connecting`: it does not for now, and tries again by itself;
@@ -539,14 +539,41 @@ export class Engine {
     const old = this.#shape;
     await this.#rebase(async (tx) => {
       if (fresh) {
-        for (const statement of old ? dropOf(old) : []) await tx.exec(statement);
-        await tx.query("select set_config('search_path', $1, false)", [shape.search_path]);
-        for (const statement of tablesOf(shape)) await tx.exec(statement).catch((e) => Promise.reject(this.#unmakeable(e)));
-        for (const statement of shape.also) {
-          await tx.exec("savepoint also");
-          // One that needs what only the server has is the server's alone to keep.
-          await tx.exec(`${statement}; release also`).catch(() => tx.exec("rollback to also"));
+        /** Whether it could be done. Where it could not, nothing of it was. */
+        const attempt = async (...statements: string[]) => {
+          await tx.exec("savepoint attempt");
+          try {
+            for (const s of statements) await tx.exec(s);
+            await tx.exec("release attempt");
+            return undefined;
+          } catch (e) {
+            await tx.exec("rollback to attempt; release attempt");
+            return e;
+          }
+        };
+        /** The app's own, in whatever order they need each other. One that cannot be made here is the server's alone. */
+        const make = async (all: Made[]) => {
+          for (let left = all, n = -1; left.length && n !== left.length; ) {
+            n = left.length;
+            const still: Made[] = [];
+            for (const made of left) {
+              let failed: unknown = true;
+              for (const way of waysOf(made)) if ((failed = await attempt(way)) === undefined) break;
+              if (failed !== undefined) still.push(made);
+            }
+            left = still;
+          }
+        };
+        if (old) {
+          for (const { drop } of [...old.after, ...old.before]) await attempt(drop);
+          for (const statement of dropOf(old)) await tx.exec(statement);
         }
+        await tx.query("select set_config('search_path', $1, false)", [shape.search_path]);
+        for (const statement of typesOf(shape)) await tx.exec(statement).catch((e) => Promise.reject(this.#unmakeable(e)));
+        await make(shape.before);
+        if ((await attempt(...tablesOf(shape))) !== undefined) for (const statement of tablesOf((shape = plainer(shape)))) await tx.exec(statement).catch((e) => Promise.reject(this.#unmakeable(e)));
+        await make(shape.after);
+        for (const statement of [...shape.also, ...shape.triggers]) await attempt(statement);
       }
       const rows = new Map<number, { keys: string[]; rows: Text[][] }>();
       const at = (table: string) => {
@@ -721,7 +748,7 @@ export class Engine {
     const marks = [...this.#marks];
     const { rows } = await this.#db.query<{ seq: string; changes: string }>(
       `select seq::text,
-         json_agg(json_build_object('table', tab, 'kind', kind, 'key', key, 'new', new, 'old', old, 'needs', needs) order by id)::text as changes
+         json_agg(json_build_object('table', tab, 'kind', kind, 'key', key, 'new', coalesce(asked, new), 'old', case when asked is null or old is null then old else (select coalesce(jsonb_object_agg(e.key, e.value), '{}') from jsonb_each(old) e where asked ? e.key) end, 'needs', needs) order by id)::text as changes
        from kybersql.changes where seq > $1 and not cascaded group by seq order by kybersql.changes.seq limit $2`,
       [this.#settled, most],
     );
@@ -751,12 +778,19 @@ export class Engine {
   }
 }
 
+/** Why something that is on the server may not be here. */
+function absent(code: string, message: string): string {
+  if (code === "42P01" && /^relation .* does not exist$/.test(message)) return " on this device: a table is here once syncTables() names it, and a view once every table it reads is";
+  if (code === "42883" && /^function .* does not exist$/.test(message)) return " on this device: a function of yours is here if your users may run it and it needs only synced tables";
+  return "";
+}
+
 /** What PGlite reports, under postgres.js's names. */
 function translated(e: unknown): Error {
   const { code, message, severity, detail, hint, position, schema, table, column, constraint } = e as Record<string, string | undefined>;
   // Checked before it runs anything.
   if (/^PGlite is clos/.test(message ?? "")) return ended();
   if (e instanceof PostgresError || typeof code !== "string" || !/^[0-9A-Z]{5}$/.test(code)) return e as Error;
-  const fields = { message: message!, code, severity, detail, hint, position, schema_name: schema, table_name: table, column_name: column, constraint_name: constraint };
+  const fields = { message: `${message!}${absent(code, message!)}`, code, severity, detail, hint, position, schema_name: schema, table_name: table, column_name: column, constraint_name: constraint };
   return new PostgresError(Object.fromEntries(Object.entries(fields).filter(([, v]) => v !== undefined)) as typeof fields);
 }

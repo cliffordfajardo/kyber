@@ -57,6 +57,10 @@ export class World {
   readonly net: Net;
   tables: any = ["lists", "todos", "counters"];
   options: Partial<SyncTablesOptions> = {};
+  /** The tables of a route that says whose rows are whose, made for each request. */
+  route: ((user: string) => unknown) | undefined;
+  /** The route is given the server's own client, and no role. */
+  plain = false;
   readonly #admin: Postgres;
   readonly #name: string;
   readonly #server: Server;
@@ -109,7 +113,7 @@ export class World {
       }
       if (!user) return void res.writeHead(401).end();
       if (req.method === "GET") streams.set(res, user), void res.on("close", () => streams.delete(res));
-      const answered = syncTables(res, { client: world.as(user), user, tables: world.tables, onError() {}, ...world.options });
+      const answered = syncTables(res, { client: world.plain ? world.sql : world.as(user), user, tables: (world.route?.(user) as never) ?? world.tables, onError() {}, ...world.options });
       if (req.method === "POST") answering.add(answered), void answered.finally(() => answering.delete(answered));
     });
     await new Promise<void>((up) => server.listen(0, "127.0.0.1", up));
@@ -178,6 +182,8 @@ export async function worldOf(name: string): Promise<{ world(): World; live(name
         w.net.away.clear();
         w.tables = ["lists", "todos", "counters"];
         w.options = {};
+        w.route = undefined;
+        w.plain = false;
         await w.sql`truncate lists, todos, counters, writes`;
         try {
           await run(w);

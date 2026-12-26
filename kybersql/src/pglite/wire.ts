@@ -16,8 +16,22 @@ export interface Shape {
   /** Enums, by their quoted names. */
   enums: { schema: string; name: string; labels: string[] }[];
   tables: TableShape[];
+  /** The app's functions and domains that need no table: made first, since a column's default can use them. */
+  before: Made[];
+  /** Its functions that read or write the tables, and its views. */
+  after: Made[];
+  /** What makes its triggers, last. */
+  triggers: string[];
   /** Constraints and indexes, each made where the device can and left to the server where it cannot. */
   also: string[];
+}
+
+/** Something of the app's own, and what takes it away again. Where `sql` cannot be made, `or` is tried. */
+export interface Made {
+  schema: string;
+  sql: string;
+  or?: string;
+  drop: string;
 }
 
 export interface TableShape {
@@ -33,6 +47,10 @@ export interface ColumnShape {
   name: string;
   /** Its type as SQL, a domain's as the type beneath it. */
   type: string;
+  /** The domain it is of, where the device has it. */
+  domain?: string;
+  /** Its default, its expression or its domain uses the app's own functions. */
+  own?: true;
   /** Its text sorts as a language's words do, not by their bytes. */
   sorted?: true;
   notNull: boolean;

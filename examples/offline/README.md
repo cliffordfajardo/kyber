@@ -9,6 +9,7 @@ Tasks for two people, each with a Postgres of their own in the browser that work
 - Live queries in React, with `useLive()` from `kybersql/pglite/react`.
 - Row-level security in both directions: Bob never receives Ada's private tasks, and a delete the policy forbids is undone and explained.
 - `order by embedding <-> …` with pgvector, with no network. `embed.ts` counts letters where an app would run a model.
+- The app's own trigger, `touch` in `setup.sql`, setting `updated_at` in the browser with no network, and again on the server.
 - Opening the page with no network: `sw.js` keeps the page's files, and `vite.config.ts` lists them for it.
 
 ## Run it

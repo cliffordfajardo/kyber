@@ -17,20 +17,20 @@ import type { ServeClient } from "../asked.ts";
 import type { Sql, TransactionSql } from "../compat.ts";
 import { type Deadline, type LiveBatch, type LiveQuery, type RowEvent, tap } from "../live.ts";
 import type { NodeResponse } from "../serve.ts";
-import { quote, type Served, served, type ServedTable, type Synced } from "./shape.ts";
+import { quote, renumbered, type Served, served, type ServedTable, type Synced } from "./shape.ts";
 import { type Answer, type Answers, type Change, DEVICE, type Down, type Refusal, SHAPE, type Text, type Up, USER, type Write } from "./wire.ts";
 
-export type { Synced } from "./shape.ts";
+export type { Synced, SyncedTable } from "./shape.ts";
 
 export interface SyncTablesOptions {
-  /** `sql.as(identity)`, as whom every read and write runs. */
+  /** `sql.as(identity)`, as whom every read and write runs, or `sql` itself where no table has row-level security. */
   client: ServeClient;
   /**
    * Whom the request is of, from its session, as the browser names them in `postgres(url, { pglite: { user } })`. A device
    * that holds another's rows is turned away, so what one user wrote offline never goes out as the next.
    */
   user: string;
-  /** The tables a device holds, by name, or by name with a query of the client's for the rows of each to send. */
+  /** The tables a device holds: `["todos"]`, or, where a table has no row-level security to say whose rows are whose, ``{ todos: {}, bookmarks: { where: sql`owner = ${userId}` } }``. */
   tables: Synced;
   /**
    * What becomes of a write to a column that changed since the device read it. `overwrite`, the
@@ -87,8 +87,7 @@ export function syncTables(to: Request, options: SyncTablesOptions): Promise<Res
 export function syncTables(to: NodeResponse, options: SyncTablesOptions): Promise<void>;
 export async function syncTables(to: Request | NodeResponse, options: SyncTablesOptions): Promise<Response | void> {
   const { client, tables } = options;
-  // Only the client itself listens: an identity's has no `listen`.
-  if (typeof client !== "function" || "listen" in client) throw new TypeError("syncTables() takes the client of a user: syncTables(req, { client: sql.as({ role, settings }), user, tables })");
+  if (typeof client !== "function") throw new TypeError("syncTables() takes the client of a user: syncTables(req, { client: sql.as({ role, settings }), user, tables })");
   if (typeof options.user !== "string" || !options.user) throw new TypeError("syncTables() takes the user the request is of: syncTables(req, { client, user: session.userId, tables })");
   const { conflict = "overwrite" } = options;
   if (conflict !== "overwrite" && conflict !== "refuse") throw new TypeError('conflict is "overwrite" or "refuse"');
@@ -237,12 +236,6 @@ function union({ tables }: Served): AdaptedQuery {
   return { "~kybersql": { version: 1, text, params, rows: "array", raw: { read: [25] }, share: intern([SHARED], text) } };
 }
 
-/** A query's text with its parameters numbered after `by` others: a `$1` in a string, a name or a comment is none. */
-function renumbered(text: string, by: number): string {
-  if (!by) return text;
-  return text.replace(/\be'(?:[^'\\]|''|\\[^])*'|'(?:[^']|'')*'|"(?:[^"]|"")*"|--.*|\/\*[^]*?\*\/|(\$(?:[a-z_]\w*)?\$)[^]*?\1|\$(\d+)/gi, (all, _tag, n) => (n === undefined ? all : `$${Number(n) + by}`));
-}
-
 /**
  * Names a result whichever order its rows came in, and moves with each change without reading the
  * rest: the sum of its rows' hashes.
@@ -358,11 +351,15 @@ async function stream(root: Sql, user: Sql, tables: Synced, device: Device, has:
     if (done) return void live.close(), void receipt.close();
 
     for (const row of live.data) tag.add(row);
-    if (has !== shape.hash) send("shape", shape);
+    if (has !== shape.hash) {
+      const text = JSON.stringify(shape);
+      size = text.length;
+      send("shape", text);
+    }
     if (has === shape.hash && have === String(tag)) send("same", {});
     else {
       const rows = `{"put":[${live.data.map(put).join(",")}],"tag":"${tag}"}`;
-      size = rows.length;
+      size += rows.length;
       send("rows", rows);
     }
     ready = true;
@@ -509,20 +506,41 @@ async function apply(tx: TransactionSql, table: ServedTable, { kind, key, new: n
     return rows;
   };
 
+  /** That the app's own condition holds for the row, where there is one. */
+  const mine = () => {
+    if (!table.where) return "true";
+    const text = renumbered(table.where.text, params.length);
+    params.push(...(table.where.params as Text[]));
+    return text;
+  };
+  /** Of a row as it was left, by the write and what the server's triggers made of it. */
+  const stays = ([row]: unknown[][]) => {
+    if (row && row[0] !== true) throw new Refusing("42501", WHY["42501"]!, table.id);
+  };
+
   if (kind === "insert") {
     const names = writable(Object.keys(next));
     const values = names.map((n) => typed(next[n], n));
-    await run(names.length ? `insert into ${table.sql} (${names.map(quote).join(", ")}) overriding system value values (${values.join(", ")})` : `insert into ${table.sql} default values`);
+    const row = names.length ? `(${names.map(quote).join(", ")}) overriding system value values (${values.join(", ")})` : "default values";
+    // A role can write what it may not read, of which nothing is returned to it.
+    stays(await run(`insert into ${table.sql} as t ${row}${table.where ? ` returning ${mine()}` : ""}`));
     return undefined;
   }
   if (kind !== "update" && kind !== "delete") throw new Refusing("42703", "that is no change to a row of this table", table.id);
-  if (Object.keys(key).length !== table.key.length || !table.key.every((k) => typeof key[k] === "string")) throw new Refusing("42703", "that is not the table's primary key", table.id);
-  const where = () => table.key.map((k) => `t.${quote(k)} = ${typed(key[k], k)}`).join(" and ");
+  if (Object.keys(key).length !== table.key.length || !table.key.every((k) => typeof key[k] === "string")) throw new Refusing("42703", "that is not the table's key", table.id);
+  // Another user's row is one that is not there.
+  const where = () => `${table.key.map((k) => `t.${quote(k)} = ${typed(key[k], k)}`).join(" and ")}${table.where ? ` and ${mine()}` : ""}`;
   // As jsonb, which every type has and whose equality is of values: 1.0 is 1.00.
   const moved = (n: string) => `to_jsonb(t.${quote(n)}) is distinct from to_jsonb(${typed(old[n], n)})`;
 
   const names = kind === "update" ? writable(Object.keys(next)) : [];
-  if (kind === "update" && !names.length) return undefined;
+  if (kind === "update" && !names.length) {
+    // It set nothing to another value, and a trigger of the app's still did something of it: this one is to run as well.
+    const [any] = await run(`select a.attname from pg_attribute a where a.attrelid = '${table.sql.replaceAll("'", "''")}'::regclass and a.attnum > 0 and not a.attisdropped and a.attgenerated = '' and a.attidentity <> 'a'
+      and has_column_privilege(a.attrelid, a.attnum, 'update') order by a.attnum limit 1`);
+    if (any) stays(await run(`update ${table.sql} t set ${quote(any[0]!)} = t.${quote(any[0]!)} where ${where()} returning ${mine()}`));
+    return undefined;
+  }
   const compared = Object.keys(old).filter((n) => table.columns.some((c) => c.name === n && c.generated === undefined));
   let over: Record<string, Text> | undefined;
   if (compared.length) {
@@ -536,8 +554,9 @@ async function apply(tx: TransactionSql, table: ServedTable, { kind, key, new: n
   const guard = kind === "delete" && strict ? compared.map((n) => ` and not (${moved(n)})`).join("") : "";
   const written =
     kind === "update"
-      ? await run(`update ${table.sql} t set ${names.map((n) => `${quote(n)} = ${typed(next[n], n)}`).join(", ")} where ${where()} returning 1`)
+      ? await run(`update ${table.sql} t set ${names.map((n) => `${quote(n)} = ${typed(next[n], n)}`).join(", ")} where ${where()} returning ${mine()}`)
       : await run(`delete from ${table.sql} t where ${where()}${guard} returning 1`);
+  if (kind === "update") stays(written);
   if (written.length) return over;
   // Nothing written: the row is gone, or a policy keeps it from this user, which Postgres does not say.
   const [there] = await run(`select 1 from ${table.sql} t where ${where()}`);

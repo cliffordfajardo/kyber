@@ -2,11 +2,12 @@
 // and the writes it has not taken yet back together. Plain Postgres, made from the server's shape.
 //
 // `changes` is the outbox, a row for each row a local transaction wrote, in the transaction itself.
+// `asked` holds, while a statement runs, each write as it was made, where the app's own triggers run here.
 // `base` is the server's version of every row the outbox touches, null where the server has none. When
 // the server says anything, `restore()` puts the base back, the server's changes go in, and `replay()`
 // takes a new base and makes the outbox's writes over it again. All of that is one transaction, so
 // nobody reads a state in between.
-import { type ColumnShape, type Shape, type TableShape } from "./wire.ts";
+import { type ColumnShape, type Made, type Shape, type TableShape } from "./wire.ts";
 
 export const quote = (name: string) => `"${name.replaceAll('"', '""')}"`;
 export const literal = (text: string) => `'${text.replaceAll("'", "''")}'`;
@@ -15,13 +16,15 @@ const named = (t: TableShape) => `${quote(t.schema)}.${quote(t.name)}`;
 export const STORE = `
 create schema if not exists kybersql;
 create table if not exists kybersql.device (one bool primary key default true check (one), id uuid not null, owner text not null, seq bigint not null default 0, tag text, shape text);
+create sequence if not exists kybersql.writes;
 create table if not exists kybersql.changes (
-  id bigint generated always as identity primary key, seq bigint not null, xid xid8 not null default pg_current_xact_id(),
-  tab text not null, kind text not null, key jsonb not null, new jsonb, old jsonb, needs bigint, cascaded bool not null);
+  id bigint primary key default nextval('kybersql.writes'), seq bigint not null, xid xid8 not null default pg_current_xact_id(),
+  tab text not null, kind text not null, key jsonb not null, new jsonb, old jsonb, needs bigint, cascaded bool not null, asked jsonb);
 create index if not exists changes_xid on kybersql.changes (xid);
 create index if not exists changes_seq on kybersql.changes (seq);
 create index if not exists changes_key on kybersql.changes (tab, key);
 create table if not exists kybersql.cascades (xid xid8 not null default pg_current_xact_id(), tab text not null, row text not null);
+create table if not exists kybersql.asked (id bigint primary key default nextval('kybersql.writes'), xid xid8 not null default pg_current_xact_id(), tab text not null, op text not null, old jsonb, row jsonb, asked jsonb);
 create table if not exists kybersql.base (tab text, key jsonb, row jsonb, primary key (tab, key));
 create table if not exists kybersql.refused (seq bigint primary key, refusal jsonb not null, changes jsonb not null);
 create table if not exists kybersql.ids (at bigint generated always as identity primary key, tab text not null, col text not null, id text not null);
@@ -122,18 +125,33 @@ function column(t: TableShape, c: ColumnShape): string {
         ? ` default ${c.default}`
         : "";
   // PGlite sorts by bytes unless told otherwise. Unicode's own order is the one it has, and what most languages' come to.
-  const type = `${c.type}${c.sorted ? ' collate "unicode"' : ""}`;
+  const type = `${c.domain ?? c.type}${c.sorted ? ' collate "unicode"' : ""}`;
   // What only the server can fill in is null here until it has.
   return `${quote(c.name)} ${type}${value}${c.notNull && !c.later && c.generated === undefined ? " not null" : ""}`;
 }
 
-/** What makes the server's tables here. The schemas and types first, then the tables, each with the trigger that records its writes. */
-export function tablesOf(shape: Shape): string[] {
-  const schemas = new Set([...shape.extensions, ...shape.enums, ...shape.tables].map((x) => x.schema));
+/** What the server's tables need here before they are made: schemas, extensions and enums. */
+export function typesOf(shape: Shape): string[] {
+  const schemas = new Set([...shape.extensions, ...shape.enums, ...shape.tables, ...shape.before, ...shape.after].map((x) => x.schema));
   return [
     ...[...schemas].map((s) => `create schema if not exists ${quote(s)}`),
     ...shape.extensions.map((e) => `create extension if not exists ${quote(e.name)} schema ${quote(e.schema)}`),
     ...shape.enums.map((e) => `create type ${quote(e.schema)}.${quote(e.name)} as enum (${e.labels.map(literal).join(", ")})`),
+  ];
+}
+
+/** The same tables with nothing of the app's own in them, for a device that could not make it: what it works out is left to the server. */
+export const plainer = (shape: Shape): Shape => ({
+  ...shape,
+  tables: shape.tables.map((t) => ({
+    ...t,
+    columns: t.columns.map(({ own, domain, default: value, ...c }) => (own ? { ...c, ...(c.generated === undefined ? { later: true as const } : { generated: null }) } : { ...c, ...(value !== undefined && { default: value }) })),
+  })),
+});
+
+/** What makes the server's tables here, each with the triggers that record its writes. */
+export function tablesOf(shape: Shape): string[] {
+  return [
     ...shape.tables.flatMap((t, i) => {
       const s = statements(t);
       const sent = held(t).filter((c) => c.generated === undefined);
@@ -143,7 +161,7 @@ export function tablesOf(shape: Shape): string[] {
         `insert into kybersql.tables values (${[t.id, s.put, s.upd, s.del, s.row].map(literal).join(", ")})`,
         `create or replace function kybersql.capture_${i}() returns trigger language plpgsql as $capture$
         declare
-          s bigint; k jsonb; was jsonb; n jsonb; o jsonb; d jsonb; needs bigint; cascaded bool := pg_trigger_depth() > 1;
+          s bigint; at bigint; a jsonb; k jsonb; was jsonb; n jsonb; o jsonb; d jsonb; needs bigint; cascaded bool := pg_trigger_depth() > 1;
         begin
           if tg_op <> 'INSERT' then
             delete from kybersql.cascades c where c.xid = pg_current_xact_id() and c.tab = ${literal(t.id)} and c.row = old::text;
@@ -152,10 +170,16 @@ export function tablesOf(shape: Shape): string[] {
           if tg_op = 'UPDATE' then
             k := ${keyOf(t, "new")}; was := ${keyOf(t, "old")};
             n := ${json(sent, "new")}; o := ${json(sent, "old")};
+            ${asked(t)}
             select jsonb_object_agg(e.key, e.value), jsonb_object_agg(e.key, o->e.key) into n, d from jsonb_each(n) e where e.value is distinct from o->e.key;
             if n is null then return null; end if;
-          elsif tg_op = 'INSERT' then k := ${keyOf(t, "new")}; n := ${json(sent, "new")};
-          else was := ${keyOf(t, "old")}; o := ${json(sent, "old")};
+            if a is not null then select coalesce(jsonb_object_agg(e.key, e.value), '{}') into a from jsonb_each(a) e where e.value is distinct from o->e.key; end if;
+          elsif tg_op = 'INSERT' then
+            k := ${keyOf(t, "new")}; n := ${json(sent, "new")};
+            ${asked(t)}
+          else
+            was := ${keyOf(t, "old")}; o := ${json(sent, "old")};
+            ${asked(t)}
           end if;
           select c.seq into s from kybersql.changes c where c.xid = pg_current_xact_id() limit 1;
           if s is null then update kybersql.device set seq = seq + 1 returning seq into s; end if;
@@ -166,14 +190,16 @@ export function tablesOf(shape: Shape): string[] {
           end if;
           if k is distinct from was and k is not null then insert into kybersql.base values (${literal(t.id)}, k, null) on conflict do nothing; end if;
           if tg_op = 'UPDATE' then
-            insert into kybersql.changes (seq, tab, kind, key, new, old, needs, cascaded) values (s, ${literal(t.id)}, 'update', was, n, d, needs, cascaded);
+            insert into kybersql.changes (id, seq, tab, kind, key, new, old, needs, cascaded, asked) values (coalesce(at, nextval('kybersql.writes')), s, ${literal(t.id)}, 'update', was, n, d, needs, cascaded, a);
             -- The key it moved to is one the outbox touches too, and nothing the server is to be told twice.
             if k <> was then insert into kybersql.changes (seq, tab, kind, key, new, cascaded) values (s, ${literal(t.id)}, 'update', k, '{}', true); end if;
           elsif tg_op = 'DELETE' then
-            insert into kybersql.changes (seq, tab, kind, key, old, needs, cascaded) values (s, ${literal(t.id)}, 'delete', was, o, needs, cascaded);
+            insert into kybersql.changes (id, seq, tab, kind, key, old, needs, cascaded) values (coalesce(at, nextval('kybersql.writes')), s, ${literal(t.id)}, 'delete', was, o, needs, cascaded);
           else
-            ${later.length ? `n := n - array(select key from jsonb_each(n) where value = 'null' and key = any(array[${later.map(literal).join(", ")}]));` : ""}
-            insert into kybersql.changes (seq, tab, kind, key, new, cascaded) values (s, ${literal(t.id)}, 'insert', k, n, cascaded);
+            -- The row has one key on both sides, wherever its key was made up here.
+            if a is not null then a := a || (select coalesce(jsonb_object_agg(e.key, e.value), '{}') from jsonb_each(k) e where a->e.key = 'null'); end if;
+            ${later.length ? ["n", "a"].map((x) => `${x} := ${x} - array(select key from jsonb_each(${x}) where value = 'null' and key = any(array[${later.map(literal).join(", ")}]));`).join(" ") : ""}
+            insert into kybersql.changes (id, seq, tab, kind, key, new, cascaded, asked) values (coalesce(at, nextval('kybersql.writes')), s, ${literal(t.id)}, 'insert', k, n, cascaded, a);
           end if;
           perform pg_notify('kybersql', '');
           return null;
@@ -181,11 +207,63 @@ export function tablesOf(shape: Shape): string[] {
         // A foreign key's cascade is the server's to make again. Only before its row is written does the depth tell it from the user's own statement.
         `create trigger kybersql_cascade before update or delete on ${named(t)} for each row when (pg_trigger_depth() > 0) execute function kybersql.cascade()`,
         `create trigger kybersql_capture after insert or update or delete on ${named(t)} for each row execute function kybersql.capture_${i}()`,
+        ...(shape.triggers.length ? asking(t, i, sent) : []),
         `create trigger kybersql_no_truncate before truncate on ${named(t)} for each statement execute function kybersql.no_truncate()`,
       ];
     }),
   ];
 }
+
+/** What `asking()` noted of this write. */
+const asked = (t: TableShape) =>
+  `delete from kybersql.asked q where q.id = (select min(q.id) from kybersql.asked q where q.xid = pg_current_xact_id() and q.tab = ${literal(t.id)} and q.op = tg_op and q.old is not distinct from o and q.row is not distinct from n)
+              returning q.id, q.asked into at, a;`;
+
+/**
+ * Notes each write as it is made, for an app whose own triggers run here.
+ *
+ * What the statement asked for, where those triggers then change the row: the server is sent that, and its triggers
+ * do the rest there. Sent what they did here, `updated_at` would be everyone's conflict.
+ *
+ * And its place among the writes, with the row as it was. `capture` hears of a row only when its whole statement is
+ * done, and a trigger on an earlier row can have written it again by then.
+ *
+ * Triggers run in the order of their names, so between these two it is one row's that run.
+ */
+const asking = (t: TableShape, i: number, sent: ColumnShape[]) => {
+  const unmade = `insert into kybersql.base select ${literal(t.id)}, ${keyOf(t, "new")}, null where not exists (select from ${named(t)} t where ${t.key.map((k) => `t.${quote(k)} = new.${quote(k)}`).join(" and ")}) on conflict do nothing;`;
+  return [
+    `create or replace function kybersql.asks_${i}() returns trigger language plpgsql as $asks$
+    begin
+      perform set_config('kybersql.asked_' || pg_trigger_depth(), (${json(sent, "new")})::text, true);
+      return new;
+    end $asks$`,
+    `create or replace function kybersql.asked_${i}() returns trigger language plpgsql as $asked$
+    declare a jsonb; n jsonb; o jsonb;
+    begin
+      delete from kybersql.asked where xid <> pg_current_xact_id();
+      if tg_op <> 'DELETE' then
+        a := current_setting('kybersql.asked_' || pg_trigger_depth())::jsonb;
+        n := ${json(sent, "new")};
+      end if;
+      if tg_op <> 'INSERT' then
+        o := ${json(sent, "old")};
+        insert into kybersql.base values (${literal(t.id)}, ${keyOf(t, "old")}, ${json(held(t), "old")}) on conflict do nothing;
+      end if;
+      if tg_op = 'INSERT' then ${unmade}
+      elsif tg_op = 'UPDATE' then if ${keyOf(t, "new")} <> ${keyOf(t, "old")} then ${unmade} end if;
+      end if;
+      insert into kybersql.asked (tab, op, old, row, asked) values (${literal(t.id)}, tg_op, o, n, nullif(a, n));
+      if tg_op = 'DELETE' then return old; end if;
+      return new;
+    end $asked$`,
+    `create trigger " kybersql_asks" before insert or update on ${named(t)} for each row execute function kybersql.asks_${i}()`,
+    `create trigger "~~kybersql_asked" before insert or update or delete on ${named(t)} for each row execute function kybersql.asked_${i}()`,
+  ];
+};
+
+/** What makes one of the app's own: each way to try, the best first. */
+export const waysOf = (made: Made): string[] => (made.or === undefined ? [made.sql] : [made.sql, made.or]);
 
 /** Takes everything here away, the app's own tables with it: the next to open this database is someone else. */
 export const CLEAR = `do $$ declare s text; begin

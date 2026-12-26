@@ -8,9 +8,18 @@ create table tasks (
   done bool not null default false,
   shared bool not null default true,
   embedding vector(64) not null,
-  created_at timestamptz not null default now()
+  created_at timestamptz not null default now(),
+  updated_at timestamptz not null default now()
 );
 create index on tasks using hnsw (embedding vector_l2_ops);
+
+-- An ordinary trigger, which runs in the browser too: a task edited with no network has its new time at once.
+create function touch() returns trigger language plpgsql as $$
+begin
+  new.updated_at = now();
+  return new;
+end $$;
+create trigger touch before update on tasks for each row execute function touch();
 
 do $$ begin create role offline_example_user; exception when duplicate_object then null; end $$;
 grant offline_example_user to current_user;
