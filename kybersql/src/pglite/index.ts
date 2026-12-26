@@ -13,10 +13,11 @@ import type { Helper } from "postgres";
 import { type AdaptedList, type AdaptedQuery, type AdaptedResult, adaptedProps, adaptedQuery } from "../adapted.ts";
 import { diff } from "../diff.ts";
 import type { LiveBatch, LiveEvent, LiveQuery, LiveQueryOptions, LiveStatus, SyncOptions, WatchHandlers } from "../live.ts";
+import type { ServedOptions } from "../source.ts";
 import { Engine, type EngineEvent, type RawChange, type RawResult, type SyncStatus, type Typed } from "./engine.ts";
 import { asked, Builder, type Built, build, type Connection, connection, ConnectionError, controls, generic, Identifier, isTemplate, Join, JOIN, keyOf, Parameter, type Raw, reader, type Template } from "./sql.ts";
 import { type Host, Tabs } from "./tabs.ts";
-import type { Text } from "./wire.ts";
+import type { Refusal, Text } from "./wire.ts";
 
 export { ConnectionError, type Parameter, PostgresError } from "./sql.ts";
 export type { SyncStatus } from "./engine.ts";
@@ -24,18 +25,14 @@ export type { LiveBatch, LiveEvent, LiveStatus, SyncOptions } from "../live.ts";
 export type { Helper } from "postgres";
 
 /** What the Postgres in the browser needs, and one of a server's does not: every option here is new, whatever postgres.js calls by the same name. */
-export interface PgliteOptions {
+export interface PgliteOptions extends ServedOptions {
   /**
    * Whose rows these are: the id that `syncTables()` is given as `user` on the server. Each user of a browser has a database of
    * their own there, and one user's unsent writes wait for that user.
    */
-  user?: string;
+  user: string;
   /** PGlite's builds of the extensions your tables use: `{ vector }` from `@electric-sql/pglite-pgvector`. */
   extensions?: Record<string, Extension>;
-  /** Sent with every request to the route, and asked for again at each: `() => ({ authorization: … })` sends a renewed token. */
-  headers?: Record<string, string> | (() => Record<string, string> | Promise<Record<string, string>>);
-  /** `include` sends cookies to another origin. */
-  credentials?: "include" | "same-origin" | "omit";
   /** Where PGlite keeps the database: IndexedDB under a name of the URL's and the user's in a browser, memory elsewhere. A path keeps it on disk in Node. */
   dataDir?: string;
   /** How long a query waits, in milliseconds, in a browser that has never been synced, before it rejects: 30 seconds by default. Once it has been, none waits for the network. */
@@ -54,17 +51,18 @@ export interface PgliteOptions {
 
 /** Outside `pglite`, an option means what it means to postgres.js. This client takes none of those yet. */
 export interface Options {
-  pglite?: PgliteOptions;
+  pglite: PgliteOptions;
 }
 
 const PGLITE: Record<keyof PgliteOptions, true> = { user: true, extensions: true, headers: true, credentials: true, dataDir: true, initialSyncTimeout: true, onStatus: true, onRefused: true, onConflict: true };
 
 /** An option ignored is worst where it is `user`: two people of one browser would share a database. */
-function known({ pglite = {}, ...others }: Options): PgliteOptions {
+function known({ pglite, ...others }: Partial<Options> = {}): PgliteOptions {
   const [other] = Object.keys(others);
   if (other !== undefined) throw new TypeError(`Unknown option "${other}". ${Object.hasOwn(PGLITE, other) ? `Did you mean pglite.${other}?` : "postgres() from kybersql/pglite takes its options in { pglite: { … } }"}`);
-  const wrong = Object.keys(pglite).find((name) => !Object.hasOwn(PGLITE, name));
+  const wrong = Object.keys(pglite ?? {}).find((name) => !Object.hasOwn(PGLITE, name));
   if (wrong !== undefined) throw new TypeError(`Unknown option "pglite.${wrong}". There are ${Object.keys(PGLITE).join(", ")}`);
+  if (typeof pglite?.user !== "string" || !pglite.user) throw new TypeError("postgres() from kybersql/pglite takes whose rows these are, the id that syncTables() is given as user: postgres(url, { pglite: { user: session.userId } })");
   return pglite;
 }
 
@@ -79,13 +77,7 @@ export interface RowWrite {
 }
 
 /** A transaction the server refused, whole. */
-export interface RefusedWrite {
-  /** The SQLSTATE: 42501 for a policy or a grant, 23505 for a unique value taken, 02000 for a row that is gone, 40001 for a conflict where `syncTables()` refuses them. */
-  code: string;
-  message: string;
-  table?: string;
-  column?: string;
-  constraint?: string;
+export interface RefusedWrite extends Refusal {
   writes: RowWrite[];
 }
 
@@ -103,7 +95,7 @@ export interface Row {
 type Rows = readonly (object | undefined)[];
 /** What a statement did, beside its rows. */
 interface ResultMeta {
-  /** The rows it returned, or changed. */
+  /** The rows it returned, or changed; null, as in postgres.js, for a statement that does neither. */
   readonly count: number;
   readonly command: string;
   readonly columns: readonly { readonly name: string; readonly type: number }[];
@@ -235,8 +227,8 @@ export interface PgliteSql extends Sql {
  * A Postgres in this browser, in step with yours. `url` is the route that `syncTables()` answers. It returns
  * at once: the first query in a new browser waits for its tables, and every other runs on what is here.
  */
-export function postgres(url: string, options: Options = {}): PgliteSql {
-  const { user = "", extensions = {}, headers, credentials, dataDir, initialSyncTimeout = 30_000, onStatus, onRefused, onConflict } = known(options);
+export function postgres(url: string, options: Options): PgliteSql {
+  const { user, extensions = {}, headers, credentials, dataDir, initialSyncTimeout = 30_000, onStatus, onRefused, onConflict } = known(options);
   if (typeof url !== "string" || !url || /^postgres(ql)?:/.test(url)) throw new TypeError("postgres() from kybersql/pglite takes the URL of a route that syncTables() answers");
   const { location, navigator } = globalThis as { location?: { href: string }; navigator?: { locks?: unknown } };
   const route = location ? new URL(url, location.href).href : url;
@@ -526,7 +518,7 @@ interface Decode {
 }
 const AS_THEY_ARE: Decode = { read: (raw) => rowReader(raw) };
 type OpenWatch = (built: Built, options: AnyWatch, decode?: Decode) => Promise<Watch<any>>;
-type AnyWatch = Pick<LiveQueryOptions<any, true>, "key" | "signal" | "onError"> & WatchHandlers<any, true>;
+type AnyWatch = WatchOptions<any>;
 
 class Query extends Promise<any> implements Template {
   readonly [isTemplate] = true;
@@ -574,14 +566,6 @@ class Query extends Promise<any> implements Template {
   override then(...args: any[]): Promise<any> {
     this.execute();
     return super.then(...(args as [any, any]));
-  }
-  override catch(f: any): Promise<any> {
-    this.execute();
-    return super.catch(f);
-  }
-  override finally(f: any): Promise<any> {
-    this.execute();
-    return super.finally(f);
   }
 
   simple(): this {

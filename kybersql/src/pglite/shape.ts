@@ -1,7 +1,7 @@
 // The served tables as a browser is to make them, read from the server's catalog as the user.
 import { createHash } from "node:crypto";
 import type { PendingQuery, Sql } from "../compat.ts";
-import { carried, readsSession, refuse } from "./library.ts";
+import { carried, readsSession, refuse, texts } from "./library.ts";
 import { literal, quote, rewritten } from "./sql.ts";
 import type { ColumnShape, Shape, TableShape } from "./wire.ts";
 
@@ -210,7 +210,7 @@ export async function served(user: Sql, tables: Synced, functions: readonly stri
   if (!asked.length) throw new TypeError('syncTables() takes the tables a browser holds: ["lists"], or { todos: { writable: ["title"] } }');
   const read = await Promise.all(
     asked.map(async ([name, of]) => {
-      const [found] = (await user.unsafe(CATALOG, [name]).values()) as unknown as string[][];
+      const [found] = await texts(user, CATALOG, [name]);
       if (!found) throw refuse("42P01", `there is no table ${name}, or its schema is not on this user's search_path`);
       return { row: JSON.parse(found[0]!) as Row, name, of };
     }),
@@ -316,7 +316,7 @@ export async function served(user: Sql, tables: Synced, functions: readonly stri
           else
             // Its value for this user, which a row they add would show them.
             try {
-              const [[value] = []] = (await user.unsafe(`select (${c.expression})::text`).values()) as unknown as (string | null)[][];
+              const [[value] = []] = await texts<(string | null)[]>(user, `select (${c.expression})::text`);
               if (value !== null && value !== undefined) column.default = `${literal(value)}::${c.type}`;
             } catch {
               column.later = true;

@@ -2,36 +2,32 @@
 import assert from "node:assert/strict";
 import { vector } from "@electric-sql/pglite-pgvector";
 import type { RefusedWrite } from "../src/pglite/index.ts";
-import { type EitherSql, list, titles, until, url, World, worldOf } from "./pglite-server.ts";
+import { type EitherSql, list, titles, until, worldOf } from "./pglite-server.ts";
 
 const { live } = await worldOf("kyber_test_pglite_rows");
 
 live("pgvector finds the nearest rows with no network, a row written there among them", async (w) => {
-  const v = await World.make(url!, "kyber_test_pglite_vector", { more: `
+  await w.sql.unsafe(`
     create extension vector;
     create table notes (id uuid primary key default gen_random_uuid(), owner text not null default me(), title text not null, embedding vector(3));
     create index on notes using hnsw (embedding vector_cosine_ops);
     alter table notes enable row level security; create policy mine on notes to kyber_test_pglite_user using (owner = me());
     grant select, insert, update, delete on notes to kyber_test_pglite_user;
-    insert into notes (owner, title, embedding) values ('ada', 'cat', '[1,0,0]'), ('ada', 'dog', '[0.9,0.1,0]'), ('ada', 'car', '[0,0,1]'), ('bob', 'secret cat', '[1,0,0]')` });
-  try {
-    v.tables = ["notes"];
-    const without = v.device("ada");
-    await assert.rejects(async () => await without`select 1`, /extensions: \{ vector \}/);
-    const ada = v.device("ada", { extensions: { vector } });
-    await ada.sync();
-    v.offline();
-    const kitten = JSON.stringify([0.95, 0.05, 0.1]);
-    await ada`insert into notes ${ada({ title: "kitten", embedding: kitten })}`;
-    const nearest = (sql: any) => sql`select title from notes order by embedding <=> ${kitten} limit 3`;
-    assert.deepEqual((await nearest(ada)).map((n: any) => n.title), ["kitten", "cat", "dog"]);
-    v.net.state = "up";
-    await ada.sync();
-    assert.deepEqual((await nearest(v.as("ada"))).map((n: any) => n.title), ["kitten", "cat", "dog"]);
-    assert.deepEqual([...(await v.sql`select embedding from notes where title = 'kitten'`)], [{ embedding: "[0.95,0.05,0.1]" }]);
-  } finally {
-    await v.end();
-  }
+    insert into notes (owner, title, embedding) values ('ada', 'cat', '[1,0,0]'), ('ada', 'dog', '[0.9,0.1,0]'), ('ada', 'car', '[0,0,1]'), ('bob', 'secret cat', '[1,0,0]')`).simple();
+  w.tables = ["notes"];
+  const without = w.device("ada");
+  await assert.rejects(async () => await without`select 1`, /extensions: \{ vector \}/);
+  const ada = w.device("ada", { extensions: { vector } });
+  await ada.sync();
+  w.offline();
+  const kitten = JSON.stringify([0.95, 0.05, 0.1]);
+  await ada`insert into notes ${ada({ title: "kitten", embedding: kitten })}`;
+  const nearest = (sql: any) => sql`select title from notes order by embedding <=> ${kitten} limit 3`;
+  assert.deepEqual((await nearest(ada)).map((n: any) => n.title), ["kitten", "cat", "dog"]);
+  w.net.state = "up";
+  await ada.sync();
+  assert.deepEqual((await nearest(w.as("ada"))).map((n: any) => n.title), ["kitten", "cat", "dog"]);
+  assert.deepEqual([...(await w.sql`select embedding from notes where title = 'kitten'`)], [{ embedding: "[0.95,0.05,0.1]" }]);
 });
 
 live("a commit that touches two tables is never seen in part", async (w) => {

@@ -142,7 +142,7 @@ export class World {
     return this.sql.as({ role: "kyber_test_pglite_user", settings: { "app.user_id": user } });
   }
 
-  device(user: string, options: PgliteOptions = {}): DeviceSql {
+  device(user: string, options: Partial<PgliteOptions> = {}): DeviceSql {
     const sql = device(this.url, { pglite: { user, headers: { authorization: user }, ...options } });
     this.#devices.push(sql);
     return sql;
@@ -180,7 +180,7 @@ export class World {
 export const url = process.env.KYBER_TEST_PG;
 
 /** A file's own world, and its tests: each starts on a network that works and an empty database, whatever the last one left. */
-export async function worldOf(name: string): Promise<{ world(): World; live(name: string, run: (w: World) => Promise<void>): void; dir(): string }> {
+export async function worldOf(name: string): Promise<{ live(name: string, run: (w: World) => Promise<void>): void; dir(): string }> {
   const skip = await liveSkip(url);
   let w: World;
   const dirs: string[] = [];
@@ -192,7 +192,6 @@ export async function worldOf(name: string): Promise<{ world(): World; live(name
     for (const d of dirs) rmSync(d, { recursive: true, force: true });
   });
   return {
-    world: () => w,
     dir: () => (dirs.push(mkdtempSync(join(tmpdir(), "kybersql-pglite-"))), join(dirs.at(-1)!, "db")),
     live: (name, run) =>
       void test(name, { skip }, async () => {

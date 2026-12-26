@@ -277,6 +277,19 @@ live("a device that missed nothing is sent nothing again", async (w) => {
   assert.equal(await first(device!.tag), "event: rows");
 });
 
+live("many sync() at once, and more than one request holds, all arrive", async (w) => {
+  const ada = w.device("ada");
+  await ada.sync();
+  w.net.posts = 0;
+  await Promise.all(Array.from({ length: 250 }, () => ada.sync()));
+  assert.ok(w.net.posts <= 4, `${w.net.posts} requests`);
+  w.offline();
+  for (const t of ["a", "b"]) await ada`insert into lists ${ada({ title: t.repeat(600_000) })}`;
+  w.online();
+  await ada.sync();
+  assert.equal((await w.sql`select from lists`).length, 2);
+});
+
 live("forget() keeps what is unsent unless it is forced to lose it, then leaves nothing", async (w) => {
   const dataDir = dir();
   const ada = w.device("ada", { dataDir });

@@ -41,7 +41,8 @@ interface RawConflict {
 
 export interface RawResult {
   command: string;
-  count: number;
+  /** Null for a statement that neither returns rows nor changes any. */
+  count: number | null;
   fields: Field[];
   rows: Text[][];
 }
@@ -103,6 +104,7 @@ class HttpError extends Error {
 }
 
 const text = { rowMode: "array", parsers: new Proxy({}, { get: () => (x: string) => x, has: () => true }) } as const;
+const encoder = new TextEncoder();
 const ended = () => new ConnectionError("CONNECTION_ENDED", "The client has ended");
 const wait = (ms: number) => new Promise<void>((done) => setTimeout(done, ms));
 const backoff = (attempt: number) => Math.min(RETRY_MAX_MS, RETRY_MIN_MS * 2 ** attempt) * (0.5 + Math.random() / 2);
@@ -141,7 +143,7 @@ export class Engine {
   /** The last write whose changes the stream has shown, the last the server said it has done with, and what waits on both. */
   #acked = 0;
   #settled = 0;
-  readonly #waiting = new Set<{ seq: number; done(): void }>();
+  readonly #waiting = new Map<number, () => void>();
   #pushing: Promise<void> | undefined;
   #pushAgain = false;
 
@@ -272,7 +274,7 @@ export class Engine {
       const results = await (watch || again ? this.#db.transaction(async (tx) => (await tx.exec("set transaction read only"), send(tx))) : send(db));
       const raw: RawResult[] = [];
       for (const result of results) raw.push(await this.#result(result, db, !on));
-      return raw.length === 1 ? raw[0]! : raw.length ? raw : { command: "", count: 0, fields: [], rows: [] };
+      return raw.length === 1 ? raw[0]! : raw.length ? raw : { command: "", count: null, fields: [], rows: [] };
     } catch (e) {
       const error = translated(e);
       // As Kyber's extension says it on the server.
@@ -288,7 +290,7 @@ export class Engine {
     if (/^(CREATE|ALTER|DROP)/.test(command)) await this.#learnArrays(db);
     const fields = result.fields.map((f): Field => [f.name, f.dataTypeID, this.#element(f.dataTypeID)]);
     const rows = result.rows as unknown as Text[][];
-    return { command, count: (result as { rowCount?: number }).rowCount ?? result.affectedRows ?? rows.length, fields, rows };
+    return { command, count: result.rowCount ?? null, fields, rows };
   }
 
   async #begin(mode: string, from: string): Promise<string> {
@@ -322,29 +324,27 @@ export class Engine {
 
   /** Whatever was made here before the call is on the server or refused, and whatever the server had before it is here. */
   async #sync(timeout: number): Promise<void> {
-    const done = deferred<void>();
+    let timer: ReturnType<typeof setTimeout> | undefined;
     // From the call: a device waiting for its first tables, or for a transaction to end, is late too.
-    const late = new Promise<never>((_, reject) => done.promise.catch(reject));
-    late.catch(() => {});
-    const timer = setTimeout(() => {
-      const { error } = this.#status;
-      done.reject(new ConnectionError("SYNC_TIMEOUT", `The browser did not sync within ${timeout} ms${error ? `: ${error.message}` : ""}`, error));
-    }, timeout);
-    const waiter = { seq: 0, done: done.resolve };
+    const late = new Promise<never>((_, reject) => {
+      timer = setTimeout(() => {
+        const { error } = this.#status;
+        reject(new ConnectionError("SYNC_TIMEOUT", `The browser did not sync within ${timeout} ms${error ? `: ${error.message}` : ""}`, error));
+      }, timeout);
+    });
+    let seq: number | undefined;
     try {
       await Promise.race([this.#ready.promise, late]);
       // A write of nothing goes the way of any other, after those made before it.
-      const moved = this.#db.query<{ seq: number }>("update kybersql.device set seq = seq + 1 returning seq");
-      moved.catch(() => {});
-      const { rows } = await Promise.race([moved, late]);
-      waiter.seq = Number(rows[0]!.seq);
-      this.#waiting.add(waiter);
+      const { rows } = await Promise.race([this.#db.query<{ seq: number }>("update kybersql.device set seq = seq + 1 returning seq"), late]);
+      const mark = (seq = Number(rows[0]!.seq));
+      const done = new Promise<void>((done) => this.#waiting.set(mark, done));
       this.#retry();
       void this.#push();
-      await done.promise;
+      await Promise.race([done, late]);
     } finally {
       clearTimeout(timer);
-      this.#waiting.delete(waiter);
+      if (seq !== undefined) this.#waiting.delete(seq);
     }
   }
 
@@ -613,7 +613,7 @@ export class Engine {
       this.#changed();
     }
     await this.#count();
-    for (const w of [...this.#waiting]) if (w.seq <= upTo) w.done();
+    for (const [seq, done] of this.#waiting) if (seq <= upTo) done();
   }
 
   /** `work` on the server's rows alone, in one transaction, and what is still to be sent over them again. */
@@ -751,19 +751,19 @@ export class Engine {
 
   async #unsent(most: number): Promise<Write[]> {
     // Taken first: every write made before one of these is then among the rows read next, and none is passed over.
-    const marks = [...this.#waiting].map((w) => w.seq);
+    const marks = [...this.#waiting.keys()];
     const { rows } = await this.#db.query<{ seq: string; changes: string }>(
       `select seq::text,
-         json_agg(json_build_object('table', tab, 'kind', kind, 'key', key, 'new', case when kind <> 'delete' then coalesce(asked, new) end, 'old', case when asked is null or old is null then old else (select coalesce(jsonb_object_agg(e.key, e.value), '{}') from jsonb_each(old) e where asked ? e.key) end, 'needs', needs) order by id)::text as changes
+         json_agg(json_object('table' value tab, 'kind' value kind, 'key' value key, 'new' value case when kind <> 'delete' then coalesce(asked, new) end, 'old' value case when asked is null or old is null then old else (select coalesce(jsonb_object_agg(e.key, e.value), '{}') from jsonb_each(old) e where asked ? e.key) end, 'needs' value needs absent on null) order by id)::text as changes
        from kybersql.changes where seq > $1 and not cascaded group by seq order by kybersql.changes.seq limit $2`,
       [this.#settled, most],
     );
     const writes: Write[] = [];
     let bytes = 0;
     for (const { seq, changes } of rows) {
-      if (writes.length && (bytes += changes.length) > BYTES_AT_ONCE) return writes;
-      const made = (JSON.parse(changes) as object[]).map((c) => Object.fromEntries(Object.entries(c).filter(([, v]) => v !== null)) as unknown as Change);
-      writes.push({ seq: Number(seq), changes: made });
+      bytes += encoder.encode(changes).length;
+      if (writes.length && bytes > BYTES_AT_ONCE) return writes;
+      writes.push({ seq: Number(seq), changes: JSON.parse(changes) as Change[] });
     }
     // A sync() goes with the writes made before it, once those all fit.
     if (rows.length < most) for (const seq of marks) if (seq > this.#settled) writes.push({ seq, changes: [] });

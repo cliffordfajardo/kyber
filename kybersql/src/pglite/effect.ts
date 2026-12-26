@@ -234,15 +234,10 @@ function values({ fields }: RawResult): (row: RawResult["rows"][number]) => unkn
   return (row) => row.map((text, i) => (text === null ? null : decoders[i]!(text)));
 }
 
-/** A row as an object. A column named `__proto__` is a column like any other. */
+/** A row as an object. */
 function objects(raw: RawResult, transform?: Transform): (row: RawResult["rows"][number]) => object {
   const read = values(raw);
-  const names = raw.fields.map(([name]) => name);
-  const object = (row: RawResult["rows"][number]) => {
-    const o = {};
-    read(row).forEach((value, i) => Object.defineProperty(o, names[i]!, { value, enumerable: true, writable: true, configurable: true }));
-    return o;
-  };
+  const object = (row: RawResult["rows"][number]) => Object.fromEntries(read(row).map((value, i) => [raw.fields[i]![0], value]));
   return transform ? (row) => transform([object(row)])[0]! : object;
 }
 const rowsOf = (raw: RawResult, transform?: Transform) => raw.rows.map(objects(raw, transform));

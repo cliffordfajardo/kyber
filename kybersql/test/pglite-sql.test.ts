@@ -4,16 +4,12 @@ import { test } from "node:test";
 import pg from "postgres";
 import { postgres } from "../src/index.ts";
 import { beginsTransaction, endsTransaction, statementsIn } from "../src/client.ts";
-import { Builder, build, controls, Identifier, isTemplate, Join, JOIN, Parameter, reader, serialize, elementOf } from "../src/pglite/sql.ts";
+import { postgres as device } from "../src/pglite/index.ts";
+import { build, controls, elementOf, reader, serialize } from "../src/pglite/sql.ts";
 
 const theirs: any = pg("postgres://nobody@127.0.0.1:1/none");
-const query = (strings: readonly string[], args: unknown[]) => ({
-  [isTemplate]: true as const, strings, args, tagged: true,
-  join(items: unknown[]): unknown { return query(JOIN, [new Join(this, items.filter((x) => x !== false && x !== null && x !== undefined))]); },
-});
-const ours: any = Object.assign((first: any, ...rest: unknown[]) => (Array.isArray(first?.raw) ? query(first, rest) : typeof first === "string" && !rest.length ? new Identifier(first) : new Builder(first, rest)), {
-  json: (x: unknown) => new Parameter(x, 3802),
-});
+// A path with no page around it is a server's rendering: its client opens no database.
+const ours: any = device("/sync", { pglite: { user: "ada" } });
 
 test("a template comes to the statement postgres.js makes of it", () => {
   const row = { id: 1, title: "it's", list_id: null };

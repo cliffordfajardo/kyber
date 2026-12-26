@@ -130,6 +130,7 @@ export interface Answer {
 
 /** Why the server refused a write: what Postgres says, less its message, which can quote rows the user may not read. */
 export interface Refusal {
+  /** The SQLSTATE: 42501 for a policy or a grant, 23505 for a unique value taken, 02000 for a row that is gone, 40001 for a conflict where `syncTables()` refuses them. */
   code: string;
   message: string;
   table?: string;

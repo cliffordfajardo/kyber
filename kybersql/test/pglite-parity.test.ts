@@ -57,6 +57,7 @@ live("several statements in one text each have their result", async (w) => {
     const results = (await sql.unsafe("select 1 as a; select 2 as b, 3 as c")) as unknown as object[][];
     assert.deepEqual(results.map((r) => [...r]), [[{ a: 1 }], [{ b: 2, c: 3 }]], name);
     assert.deepEqual([...(await sql.unsafe("select 1 as a"))], [{ a: 1 }], name);
+    assert.deepEqual((await sql.unsafe("select 1; show timezone; create temp table made (id int); insert into made values (1), (2); drop table made") as any).map((r: any) => r.count), [1, null, null, 2, null], name);
   }
 });
 
@@ -162,10 +163,11 @@ live("a statement on the outer sql that a transaction waits for is warned of", a
 });
 
 test("an option outside pglite, or one there is not, throws before a database is opened", () => {
-  const make = (options: object) => () => postgres("https://app.example/sync", options);
+  const make = (options: object) => () => postgres("https://app.example/sync", options as never);
   assert.throws(make({ user: "ada" }), { name: "TypeError", message: /Unknown option "user"\. Did you mean pglite\.user\?/ });
   assert.throws(make({ transform: postgres }), { name: "TypeError", message: /Unknown option "transform"/ });
   assert.throws(make({ pglite: { connect_timeout: 10 } }), { name: "TypeError", message: /Unknown option "pglite\.connect_timeout".*initialSyncTimeout/ });
+  for (const none of [undefined, {}, { pglite: {} }, { pglite: { user: "" } }, { pglite: { user: undefined } }]) assert.throws(make(none as never), { name: "TypeError", message: /takes whose rows these are/ });
   // @ts-expect-error postgres.js's `user` is a database role
   assert.throws(() => postgres("https://app.example/sync", { user: "ada" }));
 });

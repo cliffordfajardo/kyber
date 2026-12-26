@@ -2,7 +2,7 @@
 //
 // Nothing of it goes unasked. Its text can say what a user is not to know, and Postgres cannot say what a
 // function's body reads: the app can, by naming it.
-import type { Sql } from "../compat.ts";
+import type { Sql, TransactionSql } from "../compat.ts";
 import { bare, rewritten } from "./sql.ts";
 import type { Made } from "./wire.ts";
 
@@ -13,13 +13,13 @@ export const readsSession = (sql: string) => SESSION.test(bare(sql));
 const LIBRARY = `with app as (select oid, nspname from pg_namespace where nspname !~ '^pg_' and nspname not in ('information_schema', 'kyber', 'kybersql'))
 select json_build_object(
   'functions', (select coalesce(json_agg(json_build_object('oid', p.oid::text, 'name', w.name, 'word', p.proname, 'schema', n.nspname, 'trigger', p.prorettype is not distinct from 'trigger'::regtype,
-      'language', l.lanname, 'kind', p.prokind, 'definer', p.prosecdef, 'runs', has_function_privilege(p.oid, 'execute'),
+      'language', l.lanname, 'definer', p.prosecdef, 'runs', has_function_privilege(p.oid, 'execute'),
       'extension', exists (select from pg_depend d where d.classid = 'pg_proc'::regclass and d.objid = p.oid and d.deptype = 'e'),
       'drop', format('routine if exists %I.%I(%s)', n.nspname, p.proname, pg_get_function_identity_arguments(p.oid)),
       'sql', case when p.prokind in ('f', 'p') then pg_get_functiondef(p.oid) end, 'body', p.prosrc) order by p.oid), '[]')
     from unnest($2::text::text[]) w(name) join pg_proc p on true join app n on n.oid = p.pronamespace join pg_language l on l.oid = p.prolang
     where w.name = n.nspname || '.' || p.proname or (w.name = p.proname and pg_function_is_visible(p.oid))),
-  'views', (select coalesce(json_agg(json_build_object('oid', c.oid::text, 'name', format('%I.%I', n.nspname, c.relname), 'schema', n.nspname, 'options', array_to_string(c.reloptions, ', '), 'sql', pg_get_viewdef(c.oid),
+  'views', (select coalesce(json_agg(json_build_object('name', format('%I.%I', n.nspname, c.relname), 'schema', n.nspname, 'options', array_to_string(c.reloptions, ', '), 'sql', pg_get_viewdef(c.oid),
       'reads', (select coalesce(json_agg(distinct jsonb_build_object('oid', d.refobjid::text, 'name', d.refobjid::regclass::text, 'column', a.attname)), '[]') from pg_rewrite r join pg_depend d on d.classid = 'pg_rewrite'::regclass and d.objid = r.oid
         left join pg_attribute a on a.attrelid = d.refobjid and a.attnum = d.refobjsubid and d.refobjsubid > 0 where r.ev_class = c.oid and d.refclassid = 'pg_class'::regclass and d.refobjid <> c.oid),
       'calls', (select coalesce(json_agg(distinct jsonb_build_object('oid', d.refobjid::text, 'name', d.refobjid::regproc::text)), '[]') from pg_rewrite r join pg_depend d on d.classid = 'pg_rewrite'::regclass and d.objid = r.oid where r.ev_class = c.oid and d.refclassid = 'pg_proc'::regclass
@@ -42,15 +42,15 @@ select json_build_object(
 )::text`;
 
 interface Library {
-  functions: { oid: string; name: string; word: string; schema: string; trigger: boolean; language: string; kind: string; definer: boolean; runs: boolean; extension: boolean; drop: string; sql: string | null; body: string }[];
-  views: { oid: string; name: string; schema: string; options: string | null; sql: string; reads: { oid: string; name: string; column: string | null }[]; calls: { oid: string; name: string }[] }[];
+  functions: { oid: string; name: string; word: string; schema: string; trigger: boolean; language: string; definer: boolean; runs: boolean; extension: boolean; drop: string; sql: string | null; body: string }[];
+  views: { name: string; schema: string; options: string | null; sql: string; reads: { oid: string; name: string; column: string | null }[]; calls: { oid: string; name: string }[] }[];
   domains: { name: string; word: string; schema: string; sql: string; whole: boolean; calls: string[] }[];
   enums: { schema: string; name: string; labels: string[] }[];
   /** `fills`: before a row is inserted. */
   triggers: { table: string; function: string; sql: string; fills: boolean; plain: boolean; uses: string[]; calls: string[] }[];
 }
 
-export interface Carried {
+interface Carried {
   /** The functions a browser has, by oid. */
   readonly functions: ReadonlySet<string>;
   /** Those of them that read the session, themselves or by another they name. */
@@ -63,6 +63,9 @@ export interface Carried {
   /** The tables, by oid, with a trigger of the server's alone that fills in a row as it is inserted. */
   readonly filled: ReadonlySet<string>;
 }
+
+/** A query's rows, each its values as Postgres's text. */
+export const texts = async <T extends unknown[] = string[]>(sql: Sql | TransactionSql, text: string, params: readonly unknown[] = []): Promise<T[]> => (await sql.unsafe(text, params as never[]).values()) as unknown as T[];
 
 export function refuse(code: string, message: string): Error {
   return Object.assign(new Error(`syncTables(): ${message}`), { code });
@@ -78,8 +81,8 @@ const code = (f: { sql: string | null; body: string }) => (f.body ? `${spoken(f.
 /** Reads what the route names. `columns` is what a browser has of each table, by its oid, and `domains` what those columns are of. */
 export async function carried(user: Sql, columns: ReadonlyMap<string, ReadonlySet<string>>, functions: readonly string[], views: readonly string[], domains: ReadonlySet<string>): Promise<Carried> {
   const array = (list: Iterable<string>) => `{${[...list].map((x) => JSON.stringify(x)).join(",")}}`;
-  const [[text]] = (await user.unsafe(LIBRARY, [array(columns.keys()), array(new Set(functions)), array(views)]).values()) as unknown as [[string]];
-  const library = JSON.parse(text) as Library;
+  const [found] = await texts(user, LIBRARY, [array(columns.keys()), array(new Set(functions)), array(views)]);
+  const library = JSON.parse(found![0]!) as Library;
 
   for (const name of functions) {
     const found = library.functions.filter((f) => f.name === name);

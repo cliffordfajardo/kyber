@@ -44,7 +44,11 @@ type Watch = (options: object) => Promise<{ readonly status: string; readonly da
 type Query = { client: object | undefined; key: string; watch?: Watch };
 const NOTHING: Query = { client: undefined, key: "" };
 
-const own = (query: PendingQuery<any>): Query => ({ ...(query as unknown as { [asked](): Query })[asked](), watch: (options) => query.watch(options) });
+function own(query: PendingQuery<any>): Query {
+  const of = query as unknown as { [asked]?(): Query };
+  if (!of[asked]) throw new TypeError("This useLive() takes a query of postgres() from kybersql/pglite. A server's is read by its route's URL, with useLive() from kybersql/react");
+  return { ...of[asked](), watch: (options) => query.watch(options) };
+}
 
 let components = 0;
 /** Each component reads an ORM's query for itself: what maps its rows is made with it, so two of one text may map them otherwise. */

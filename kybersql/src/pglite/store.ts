@@ -199,76 +199,68 @@ function guards(t: TableShape, i: number): string[] {
 
 /** What makes the server's tables here, each with the triggers that record its writes. */
 export function tablesOf(shape: Shape): string[] {
-  return [
-    ...shape.tables.flatMap((t, i) => {
-      const s = statements(t);
-      const sent = held(t).filter((c) => c.generated === undefined);
-      const later = sent.filter((c) => c.later).map((c) => c.name);
-      /** What of a new row is the server's to say. The device's own is a guess, shown until then and never sent. */
-      const unsaid = sent.filter((c) => !c.ids && !t.writable.includes(c.name) && !(t.key.includes(c.name) && (c.moves || c.default === undefined))).map((c) => c.name);
-      const names = (list: string[]) => `array[${list.map(literal).join(", ")}]::text[]`;
-      return [
-        createTable(t),
-        `insert into kybersql.tables values (${[t.id, s.put, s.upd, s.del, s.row].map(literal).join(", ")})`,
-        `create or replace function kybersql.capture_${i}() returns trigger language plpgsql as $capture$
-        declare
-          s bigint; at bigint; a jsonb; k jsonb; was jsonb; n jsonb; o jsonb; d jsonb; needs bigint; cascaded bool := pg_trigger_depth() > 1;
-        begin
-          if tg_op <> 'INSERT' then
-            delete from kybersql.cascades c where c.xid = pg_current_xact_id() and c.tab = ${literal(t.id)} and c.row = old::text;
-            cascaded := cascaded or found;
+  return shape.tables.flatMap((t, i) => {
+    const s = statements(t);
+    const sent = t.columns.filter((c) => c.generated === undefined);
+    const later = sent.filter((c) => c.later).map((c) => c.name);
+    /** What of a new row is the server's to say. The device's own is a guess, shown until then and never sent. */
+    const unsaid = sent.filter((c) => !c.ids && !t.writable.includes(c.name) && !(t.key.includes(c.name) && (c.moves || c.default === undefined))).map((c) => c.name);
+    const names = (list: string[]) => `array[${list.map(literal).join(", ")}]::text[]`;
+    return [
+      createTable(t),
+      `insert into kybersql.tables values (${[t.id, s.put, s.upd, s.del, s.row].map(literal).join(", ")})`,
+      `create or replace function kybersql.capture_${i}() returns trigger language plpgsql as $capture$
+      declare
+        s bigint; at bigint; a jsonb; k jsonb; was jsonb; n jsonb; o jsonb; d jsonb; needs bigint; cascaded bool := pg_trigger_depth() > 1;
+      begin
+        if tg_op <> 'INSERT' then
+          delete from kybersql.cascades c where c.xid = pg_current_xact_id() and c.tab = ${literal(t.id)} and c.row = old::text;
+          cascaded := cascaded or found;
+        end if;
+        if tg_op <> 'DELETE' then k := ${keyOf(t, "new")}; n := ${json(sent, "new")}; end if;
+        if tg_op <> 'INSERT' then was := ${keyOf(t, "old")}; o := ${json(sent, "old")}; end if;
+        ${shape.triggers.length ? asked(t) : ""}
+        if tg_op = 'UPDATE' then
+          select jsonb_object_agg(e.key, e.value), jsonb_object_agg(e.key, o->e.key) into n, d from jsonb_each(n) e where e.value is distinct from o->e.key;
+          if n is null then return null; end if;
+          if a is not null then select coalesce(jsonb_object_agg(e.key, e.value), '{}') into a from jsonb_each(a) e where e.value is distinct from o->e.key; end if;
+        end if;
+        select c.seq into s from kybersql.changes c where c.xid = pg_current_xact_id() limit 1;
+        if s is null then update kybersql.device set seq = seq + 1 returning seq into s; end if;
+        if tg_op <> 'INSERT' then insert into kybersql.base values (${literal(t.id)}, was, ${json(held(t), "old")}) on conflict do nothing; end if;
+        if tg_op <> 'INSERT' then
+          -- The write that made this row here, or gave it this key: where that is refused, the key is another row's or none's.
+          select max(c.seq) into needs from kybersql.changes c where c.tab = ${literal(t.id)} and c.key = was and c.seq < s and (c.kind = 'insert' or c.new = '{}');
+        end if;
+        if k is distinct from was and k is not null then insert into kybersql.base values (${literal(t.id)}, k, null) on conflict do nothing; end if;
+        if tg_op = 'UPDATE' then
+          insert into kybersql.changes (id, seq, tab, kind, key, new, old, needs, cascaded, asked) values (coalesce(at, nextval('kybersql.writes')), s, ${literal(t.id)}, 'update', was, n, d, needs, cascaded, a);
+          -- The key it moved to is one the outbox touches too, and nothing the server is to be told twice.
+          if k <> was then insert into kybersql.changes (seq, tab, kind, key, new, cascaded) values (s, ${literal(t.id)}, 'update', k, '{}', true); end if;
+        elsif tg_op = 'DELETE' then
+          -- What else the server made of a row this device wrote is no one's conflict: only the columns the user writes say that.
+          if exists (select from kybersql.changes c where c.tab = ${literal(t.id)} and c.key = was) then
+            select coalesce(jsonb_object_agg(e.key, e.value), '{}') into a from jsonb_each(o) e where e.key = any(${names(t.writable)});
           end if;
-          if tg_op = 'UPDATE' then
-            k := ${keyOf(t, "new")}; was := ${keyOf(t, "old")};
-            n := ${json(sent, "new")}; o := ${json(sent, "old")};
-            ${asked(t)}
-            select jsonb_object_agg(e.key, e.value), jsonb_object_agg(e.key, o->e.key) into n, d from jsonb_each(n) e where e.value is distinct from o->e.key;
-            if n is null then return null; end if;
-            if a is not null then select coalesce(jsonb_object_agg(e.key, e.value), '{}') into a from jsonb_each(a) e where e.value is distinct from o->e.key; end if;
-          elsif tg_op = 'INSERT' then
-            k := ${keyOf(t, "new")}; n := ${json(sent, "new")};
-            ${asked(t)}
-          else
-            was := ${keyOf(t, "old")}; o := ${json(sent, "old")};
-            ${asked(t)}
-          end if;
-          select c.seq into s from kybersql.changes c where c.xid = pg_current_xact_id() limit 1;
-          if s is null then update kybersql.device set seq = seq + 1 returning seq into s; end if;
-          if tg_op <> 'INSERT' then insert into kybersql.base values (${literal(t.id)}, was, ${json(held(t), "old")}) on conflict do nothing; end if;
-          if tg_op <> 'INSERT' then
-            -- The write that made this row here, or gave it this key: where that is refused, the key is another row's or none's.
-            select max(c.seq) into needs from kybersql.changes c where c.tab = ${literal(t.id)} and c.key = was and c.seq < s and (c.kind = 'insert' or c.new = '{}');
-          end if;
-          if k is distinct from was and k is not null then insert into kybersql.base values (${literal(t.id)}, k, null) on conflict do nothing; end if;
-          if tg_op = 'UPDATE' then
-            insert into kybersql.changes (id, seq, tab, kind, key, new, old, needs, cascaded, asked) values (coalesce(at, nextval('kybersql.writes')), s, ${literal(t.id)}, 'update', was, n, d, needs, cascaded, a);
-            -- The key it moved to is one the outbox touches too, and nothing the server is to be told twice.
-            if k <> was then insert into kybersql.changes (seq, tab, kind, key, new, cascaded) values (s, ${literal(t.id)}, 'update', k, '{}', true); end if;
-          elsif tg_op = 'DELETE' then
-            -- What else the server made of a row this device wrote is no one's conflict: only the columns the user writes say that.
-            if exists (select from kybersql.changes c where c.tab = ${literal(t.id)} and c.key = was) then
-              select coalesce(jsonb_object_agg(e.key, e.value), '{}') into a from jsonb_each(o) e where e.key = any(${names(t.writable)});
-            end if;
-            insert into kybersql.changes (id, seq, tab, kind, key, old, needs, cascaded, asked) values (coalesce(at, nextval('kybersql.writes')), s, ${literal(t.id)}, 'delete', was, o, needs, cascaded, a);
-          else
-            -- The row has one key on both sides, wherever its key was made up here.
-            if a is not null then a := a || (select coalesce(jsonb_object_agg(e.key, e.value), '{}') from jsonb_each(k) e where a->e.key = 'null'); end if;
-            ${later.length ? ["n", "a"].map((x) => `${x} := ${x} - array(select key from jsonb_each(${x}) where value = 'null' and key = any(array[${later.map(literal).join(", ")}]));`).join(" ") : ""}
-            ${unsaid.length ? `a := coalesce(a, n) - ${names(unsaid)};` : ""}
-            insert into kybersql.changes (id, seq, tab, kind, key, new, cascaded, asked) values (coalesce(at, nextval('kybersql.writes')), s, ${literal(t.id)}, 'insert', k, n, cascaded, a);
-          end if;
-          perform pg_notify('kybersql', '');
-          return null;
-        end $capture$`,
-        ...guards(t, i),
-        // A foreign key's cascade is the server's to make again. Only before its row is written does the depth tell it from the user's own statement.
-        `create trigger kybersql_cascade before update or delete on ${named(t)} for each row when (pg_trigger_depth() > 0) execute function kybersql.cascade()`,
-        `create trigger kybersql_capture after insert or update or delete on ${named(t)} for each row execute function kybersql.capture_${i}()`,
-        ...(shape.triggers.length ? asking(t, i, sent) : []),
-        `create trigger kybersql_no_truncate before truncate on ${named(t)} for each statement execute function kybersql.no_truncate()`,
-      ];
-    }),
-  ];
+          insert into kybersql.changes (id, seq, tab, kind, key, old, needs, cascaded, asked) values (coalesce(at, nextval('kybersql.writes')), s, ${literal(t.id)}, 'delete', was, o, needs, cascaded, a);
+        else
+          -- The row has one key on both sides, wherever its key was made up here.
+          if a is not null then a := a || (select coalesce(jsonb_object_agg(e.key, e.value), '{}') from jsonb_each(k) e where a->e.key = 'null'); end if;
+          ${later.length ? ["n", "a"].map((x) => `${x} := ${x} - array(select key from jsonb_each(${x}) where value = 'null' and key = any(${names(later)}));`).join(" ") : ""}
+          ${unsaid.length ? `a := coalesce(a, n) - ${names(unsaid)};` : ""}
+          insert into kybersql.changes (id, seq, tab, kind, key, new, cascaded, asked) values (coalesce(at, nextval('kybersql.writes')), s, ${literal(t.id)}, 'insert', k, n, cascaded, a);
+        end if;
+        perform pg_notify('kybersql', '');
+        return null;
+      end $capture$`,
+      ...guards(t, i),
+      // A foreign key's cascade is the server's to make again. Only before its row is written does the depth tell it from the user's own statement.
+      `create trigger kybersql_cascade before update or delete on ${named(t)} for each row when (pg_trigger_depth() > 0) execute function kybersql.cascade()`,
+      `create trigger kybersql_capture after insert or update or delete on ${named(t)} for each row execute function kybersql.capture_${i}()`,
+      ...(shape.triggers.length ? asking(t, i, sent) : []),
+      `create trigger kybersql_no_truncate before truncate on ${named(t)} for each statement execute function kybersql.no_truncate()`,
+    ];
+  });
 }
 
 /** What `asking()` noted of this write. */

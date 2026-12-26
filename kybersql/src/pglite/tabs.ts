@@ -7,7 +7,7 @@
 // PGlite's own PGliteWorker does as much, but passes on an error's message without its SQLSTATE.
 import type { Extension } from "@electric-sql/pglite";
 import type { EngineEvent, EngineOptions, Operations } from "./engine.ts";
-import { ConnectionError, PostgresError } from "./sql.ts";
+import { ConnectionError, deferred, PostgresError } from "./sql.ts";
 
 /** The browser's own, by what is used of them: this package is compiled without its types. */
 export interface Message<T> {
@@ -28,7 +28,7 @@ export interface Host {
 }
 
 /** An extension as a worker can be sent it: its name and where its bundle is. */
-export type Sent = { key: string; name: string; bundle: string };
+type Sent = { key: string; name: string; bundle: string };
 
 /** What starts a worker. */
 export type Started = Omit<EngineOptions, "headers" | "extensions"> & { name: string; extensions: Sent[] };
@@ -73,10 +73,10 @@ export class Tabs implements Host {
   readonly #headers: EngineOptions["headers"];
   readonly #calls = new Map<number, { call: Call; taken: boolean; resolve(value: unknown): void; reject(e: unknown): void }>();
   readonly #ended = new AbortController();
-  #worker: Worker | undefined;
+  /** Settles once this tab's worker, where it has one, has let go of the database. */
+  #closed: ReturnType<typeof deferred<void>> | undefined;
   #leader: string | undefined;
   #last = 0;
-  #closing: (() => void) | undefined;
 
   constructor(options: Omit<Started, "extensions"> & { extensions: Record<string, Extension>; headers: EngineOptions["headers"] }, emit: (event: EngineEvent) => void) {
     const { headers, extensions, ...start } = options;
@@ -118,10 +118,9 @@ export class Tabs implements Host {
   async #lead(start: Started): Promise<void> {
     // Written out, since bundlers look for exactly this to find the worker.
     const worker = new Worker(new URL("./worker.js", import.meta.url), { type: "module" });
-    this.#worker = worker;
-    const closed = new Promise<void>((done) => (this.#closing = done));
+    const closed = (this.#closed = deferred<void>());
     worker.onmessage = async ({ data }: Message<FromWorker>) => {
-      if ("closed" in data) return this.#closing?.();
+      if ("closed" in data) return closed.resolve();
       if ("failed" in data) return this.#fail(new ConnectionError("CONNECTION_FAILED", data.failed));
       const answer = await this.#headers().then(
         (values) => ({ headers: data.headers, values }),
@@ -132,7 +131,7 @@ export class Tabs implements Host {
     worker.onerror = (e) => this.#fail(new ConnectionError("CONNECTION_FAILED", `The worker that runs this browser's Postgres could not start${e.message && `: ${e.message}`}`));
     worker.postMessage({ start } satisfies FromTab);
     this.#ended.signal.addEventListener("abort", () => worker.postMessage({ close: true } satisfies FromTab), { once: true });
-    await closed;
+    await closed.promise;
     worker.terminate();
   }
 
@@ -169,13 +168,9 @@ export class Tabs implements Host {
 
   async close(): Promise<void> {
     if (this.#ended.signal.aborted) return;
-    const closed = this.#worker && new Promise<void>((done) => {
-      const last = this.#closing!;
-      this.#closing = () => (last(), done());
-    });
     this.#ended.abort();
     this.#fail(new ConnectionError("CONNECTION_ENDED", "The client has ended"));
-    await closed;
+    await this.#closed?.promise;
     this.#channel.close();
   }
 }
