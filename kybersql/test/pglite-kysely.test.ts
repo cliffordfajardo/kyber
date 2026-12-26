@@ -4,10 +4,9 @@ import { CamelCasePlugin, type Generated, Kysely, sql as k } from "kysely";
 import { PostgresJSDialect } from "kysely-postgres-js";
 import { live, liveQueries } from "../src/kysely.ts";
 import { dialect } from "../src/pglite/kysely.ts";
-import { sleep } from "./helpers.ts";
-import { tabs } from "./pglite-browser.ts";
+import { twoTabWrites } from "./pglite-browser.ts";
 import { caught, columnTypesOf, ROWS } from "./pglite-column-types.ts";
-import { list, until, worldOf } from "./pglite-server.ts";
+import { worldOf } from "./pglite-server.ts";
 
 const { live: test, dir } = await worldOf("kyber_test_pglite_kysely");
 
@@ -47,34 +46,17 @@ test("Kysely writes, reads, watches and undoes on a device as it does on a serve
 });
 
 test("two tabs write through Kysely with no network, their transactions apart, and the server has each once", (w) =>
-  tabs(w, dir(), async (tab) => {
-    const [one, two] = [tab(), tab()];
-    const id = await list(one, false);
-    await one.sync();
-    await two`select from lists`;
-    const dbs = [one, two].map((sql) => new Kysely<Database>({ dialect: dialect(sql) }));
-    const done = liveQueries(dbs[0]!).selectFrom("todos").select("title").where("done", "=", true).orderBy("title");
-    await using seen = await one.watch(live(done));
-    await using also = await two.watch(live(done));
-    w.offline();
-    const failure = new Error("undone");
-    const wrote = await Promise.allSettled(
-      Array.from({ length: 24 }, (_, i) =>
-        dbs[i % 2]!.transaction().execute(async (tx) => {
-          const made = await tx.insertInto("todos").values({ list_id: id, title: `t${i}` }).returning("id").executeTakeFirstOrThrow();
-          await sleep(i % 5);
+  twoTabWrites(w, dir(), async (sql, listId) => {
+    const db = new Kysely<Database>({ dialect: dialect(sql) });
+    const seen = await sql.watch(live(liveQueries(db).selectFrom("todos").select("title").where("done", "=", true).orderBy("title")));
+    return {
+      add: (title, undo) =>
+        db.transaction().execute(async (tx) => {
+          const made = await tx.insertInto("todos").values({ list_id: listId, title }).returning("id").executeTakeFirstOrThrow();
+          await undo();
           await tx.updateTable("todos").set({ done: true }).where("id", "=", made.id).execute();
-          if (i % 3 === 0) throw failure;
         }),
-      ),
-    );
-    for (const r of wrote) if (r.status === "rejected") assert.equal(r.reason, failure);
-    const kept = Array.from({ length: 24 }, (_, i) => i).filter((i) => i % 3).map((i) => `t${i}`).sort();
-    await until("both tabs show them", () => [seen, also].every((l) => l.data.length === kept.length));
-    assert.equal((await w.sql`select from todos`).length, 0);
-    w.online();
-    await one.sync();
-    assert.deepEqual((await w.sql`select title from todos where done order by title collate "C"`).map((t) => t.title), kept);
-    await w.sql`insert into todos (list_id, title, done) values (${id}, 'theirs', true)`;
-    await until("and what the server adds", () => [seen, also].every((l) => l.data.at(-1)?.title === "theirs"));
+      titles: () => seen.data.map((t) => t.title),
+      close: () => seen.close(),
+    };
   }));

@@ -158,11 +158,11 @@ class Held implements SqlConnection.Connection {
   /** @effect/sql-pg refuses a value that is none of its named type's before it sends anything, so the transaction goes on. Here Postgres is asked. */
   async #check(params: readonly unknown[]): Promise<void> {
     if (!this.#tx) return;
-    for (const { oid, text } of params.filter(isNamed).map(boundAs)) {
-      if (text == null) continue;
-      const [[valid, type]] = (await this.#send({ text: "select pg_input_is_valid($1, t), t from format_type($2::text::oid, null) t", params: [{ oid: 25, text }, { oid: 25, text: String(oid) }] })).rows as [[string, string]];
-      if (valid !== "t") throw new TypeError(`${JSON.stringify(text)} is no value of type ${type}`);
-    }
+    const named = params.filter(isNamed).map(boundAs).filter(({ text }) => text != null);
+    if (!named.length) return;
+    const text = "select p->>'text', t from json_array_elements($1) p, format_type((p->>'oid')::oid, null) t where not pg_input_is_valid(p->>'text', t) limit 1";
+    const [wrong] = (await this.#send({ text, params: [{ oid: 114, text: JSON.stringify(named) }] })).rows;
+    if (wrong) throw new TypeError(`${JSON.stringify(wrong[0])} is no value of type ${wrong[1]}`);
   }
 
   async #send(statement: Built): Promise<RawResult> {

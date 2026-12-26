@@ -94,7 +94,8 @@ interface Device {
 export function syncTables(to: Request, options: SyncTablesOptions): Promise<Response>;
 export function syncTables(to: NodeResponse, options: SyncTablesOptions): Promise<void>;
 export async function syncTables(to: Request | NodeResponse, options: SyncTablesOptions): Promise<Response | void> {
-  const { client: user } = options;
+  if (!isNode(to) && typeof (to as Request | null)?.headers?.get !== "function") throw new TypeError("syncTables() takes a fetch Request or a Node ServerResponse: syncTables(req, { client, user, tables })");
+  const user = options?.client;
   if (typeof user !== "function") throw new TypeError("syncTables() takes the client of a user: syncTables(req, { client: sql.as({ role, settings }), user, tables })");
   if (typeof options.user !== "string" || !options.user) throw new TypeError("syncTables() takes the user the request is of: syncTables(req, { client, user: session.userId, tables })");
   const { conflict = "overwrite" } = options;
@@ -102,7 +103,7 @@ export async function syncTables(to: Request | NodeResponse, options: SyncTables
   // The client it was made from, which keeps kybersql.devices.
   const root = user.as({});
 
-  if ("writeHead" in to) {
+  if (isNode(to)) {
     const req = to.req as NodeIncoming;
     const outlet = nodeOutlet(to);
     try {
@@ -130,6 +131,8 @@ export async function syncTables(to: Request | NodeResponse, options: SyncTables
   });
   return answer ? new Response(answer.body, { status: answer.status, headers: JSON_TYPE }) : new Response(body, { headers: SSE });
 }
+
+const isNode = (to: unknown): to is NodeResponse => typeof (to as NodeResponse | null)?.writeHead === "function";
 
 function decoded(header: string): string {
   try {

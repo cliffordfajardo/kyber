@@ -130,8 +130,9 @@ select json_build_object(
           union select q.oid from used join pg_proc p on p.oid = used.oid join pg_proc q on q.oid >= 16384 and (p.prosrc ~* ('\\m' || regexp_replace(q.proname, '(\\W)', '\\\\\\1', 'g') || '\\M')
             or exists (select from pg_depend y where y.classid = 'pg_proc'::regclass and y.objid = p.oid and y.refclassid = 'pg_proc'::regclass and y.refobjid = q.oid)))
         select from used join pg_proc p on p.oid = used.oid where p.prosecdef),
-      -- By name, since Postgres records no use of its own functions.
-      'moves', exists (select from regexp_matches(pg_get_expr(d.adbin, d.adrelid), '([a-z_][a-z0-9_]*)[(]', 'g') m join pg_proc p on p.proname = m[1] where p.provolatile = 'v'),
+      -- By name, since Postgres records no use of its own functions. What a string says is no name.
+      'moves', exists (select from regexp_matches(regexp_replace(pg_get_expr(d.adbin, d.adrelid), '''[^'']*''', '', 'g'), '([a-z_][a-z0-9_]*)[(]', 'g') m
+        join pg_proc p on p.proname = m[1] where p.provolatile = 'v' and p.pronamespace = 'pg_catalog'::regnamespace),
       'uses', (select coalesce(json_agg(coalesce(u.attname, '')), '[]') from pg_depend x left join pg_attribute u on u.attrelid = x.refobjid and u.attnum = x.refobjsubid and x.refobjsubid > 0 where x.classid = 'pg_attrdef'::regclass and x.objid = d.oid and x.refclassid = 'pg_class'::regclass and x.refobjid = c.oid),
       'domain', (select format('%I.%I', dn.nspname, dt.typname) from pg_type dt join pg_namespace dn on dn.oid = dt.typnamespace where dt.oid = a.atttypid and dt.typtype = 'd'),
       'sequence', coalesce(
@@ -300,7 +301,7 @@ export async function served(user: Sql, tables: Synced, functions: readonly stri
       const runs = (calls: string[]) => calls.every((f) => library.functions.has(f));
       await Promise.all(
         expressed.map(async ({ column, of: c, visible, writable, defaults }) => {
-          if (c.domain && library.domains.has(c.domain)) (column.domain = c.domain), (column.own = true);
+          if (c.domain && library.domains.has(c.domain)) column.domain = c.domain;
           // Only a trigger of the app's adds a row to a table nobody writes, and only a foreign key gives one a default.
           const added = library.triggers.length > 0;
           // Such a row has an id of the browser's own until the server's row comes.
@@ -308,7 +309,6 @@ export async function served(user: Sql, tables: Synced, functions: readonly stri
           if (c.expression === null || c.sequence || column.later) return;
           if (!c.generated && !writable && !added && !defaults) return void (column.later = true);
           const here = runs(c.callees) && !readsSession(c.expression) && !c.callees.some((f) => library.session.has(f)) && sees(visible, c.uses);
-          if (here && c.callees.length) column.own = true;
           if (c.generated) column.generated = here ? c.expression : null;
           else if (here) (column.default = c.expression), another(c) && (column.moves = true);
           else if (another(c)) c.type === "uuid" ? ((column.default = "gen_random_uuid()"), (column.moves = true)) : (column.later = true);

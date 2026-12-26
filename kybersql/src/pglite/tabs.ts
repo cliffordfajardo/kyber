@@ -128,7 +128,7 @@ export class Tabs implements Host {
       );
       worker.postMessage(answer satisfies FromTab);
     };
-    worker.onerror = (e) => this.#fail(new ConnectionError("CONNECTION_FAILED", `The worker that runs this browser's Postgres could not start${e.message && `: ${e.message}`}`));
+    worker.onerror = (e) => this.#fail(new ConnectionError("CONNECTION_FAILED", `The worker that runs this browser's Postgres could not start${e.message ? `: ${e.message}` : ""}`));
     worker.postMessage({ start } satisfies FromTab);
     this.#ended.signal.addEventListener("abort", () => worker.postMessage({ close: true } satisfies FromTab), { once: true });
     await closed.promise;

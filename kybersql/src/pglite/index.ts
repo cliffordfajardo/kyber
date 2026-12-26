@@ -710,9 +710,13 @@ class Watch<R> {
           ? { kind: "added", row: rows[e.newIndex]!, newIndex: e.index, ...named(rows[e.newIndex]!), txids }
           : { kind: "changed", row: rows[e.newIndex]!, previous: old[e.oldIndex]!, oldIndex: e.from, newIndex: e.index, ...named(rows[e.newIndex]!), txids },
     ) as LiveBatch<R[], true>["events"];
-    if (events.length || !old.length) this.data = rows;
+    if (events.length) {
+      // `data` is one list, changed in place, as it is on a server, and a batch's a new one.
+      old.length = 0;
+      for (const row of rows) old.push(row);
+    }
     [this.#ids, this.#sigs] = [ids, sigs];
-    return { events, value: this.data, txids, resynced: false };
+    return { events, value: rows, txids, resynced: false };
   }
 
   #deliver(batch: LiveBatch<R[], true>): void {

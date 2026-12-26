@@ -5,8 +5,7 @@ import * as c from "drizzle-orm/pg-core";
 import { drizzle as onServer, type PostgresJsDatabase } from "drizzle-orm/postgres-js";
 import { live } from "../src/drizzle.ts";
 import { drizzle } from "../src/pglite/drizzle.ts";
-import { sleep } from "./helpers.ts";
-import { tabs } from "./pglite-browser.ts";
+import { twoTabWrites } from "./pglite-browser.ts";
 import { caught, columnTypesOf, ROWS } from "./pglite-column-types.ts";
 import { list, until, worldOf } from "./pglite-server.ts";
 
@@ -92,34 +91,17 @@ test("a live query tells its changes in Drizzle's rows, and one value as one", a
 });
 
 test("two tabs write through Drizzle with no network, their transactions apart, and the server has each once", (w) =>
-  tabs(w, dir(), async (tab) => {
-    const [one, two] = [tab(), tab()];
-    const id = await list(one, false);
-    await one.sync();
-    await two`select from lists`;
-    const dbs = [one, two].map((sql) => drizzle(sql));
-    const done = dbs[0]!.select({ title: todos.title }).from(todos).where(and(eq(todos.listId, id), eq(todos.done, true))).orderBy(asc(todos.title));
-    await using seen = await one.watch(live(done));
-    await using also = await two.watch(live(done));
-    w.offline();
-    const failure = new Error("undone");
-    const wrote = await Promise.allSettled(
-      Array.from({ length: 24 }, (_, i) =>
-        dbs[i % 2]!.transaction(async (tx) => {
-          const [made] = await tx.insert(todos).values({ listId: id, title: `t${i}` }).returning();
-          await sleep(i % 5);
+  twoTabWrites(w, dir(), async (sql, listId) => {
+    const db = drizzle(sql);
+    const seen = await sql.watch(live(db.select({ title: todos.title }).from(todos).where(and(eq(todos.listId, listId), eq(todos.done, true))).orderBy(asc(todos.title))));
+    return {
+      add: (title, undo) =>
+        db.transaction(async (tx) => {
+          const [made] = await tx.insert(todos).values({ listId, title }).returning();
+          await undo();
           await tx.update(todos).set({ done: true }).where(eq(todos.id, made!.id));
-          if (i % 3 === 0) throw failure;
         }),
-      ),
-    );
-    for (const r of wrote) if (r.status === "rejected") assert.equal(r.reason, failure);
-    const kept = Array.from({ length: 24 }, (_, i) => i).filter((i) => i % 3).map((i) => `t${i}`).sort();
-    await until("both tabs show them", () => [seen, also].every((l) => l.data.length === kept.length));
-    assert.equal((await w.sql`select from todos`).length, 0);
-    w.online();
-    await one.sync();
-    assert.deepEqual((await w.sql`select title from todos where done order by title collate "C"`).map((t) => t.title), kept);
-    await w.sql`insert into todos (list_id, title, done) values (${id}, 'theirs', true)`;
-    await until("and what the server adds", () => [seen, also].every((l) => l.data.at(-1)?.title === "theirs"));
+      titles: () => seen.data.map((t) => t.title),
+      close: () => seen.close(),
+    };
   }));

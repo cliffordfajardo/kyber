@@ -142,15 +142,6 @@ export function typesOf(shape: Shape): string[] {
   ];
 }
 
-/** The same tables with nothing of the app's own in them, for a device that could not make it: what it works out is left to the server. */
-export const plainer = (shape: Shape): Shape => ({
-  ...shape,
-  tables: shape.tables.map((t) => ({
-    ...t,
-    columns: t.columns.map(({ own, domain, default: value, ...c }) => (own ? { ...c, ...(c.generated === undefined ? { later: true as const } : { generated: null }) } : { ...c, ...(value !== undefined && { default: value }) })),
-  })),
-});
-
 /** The table itself, as a device makes it. */
 export const createTable = (t: TableShape) => `create table ${named(t)} (${[...t.columns.map((c) => column(t, c)), `primary key (${t.key.map(quote).join(", ")})`].join(", ")})`;
 
@@ -197,9 +188,9 @@ function guards(t: TableShape, i: number): string[] {
   ];
 }
 
-/** What makes the server's tables here, each with the triggers that record its writes. */
-export function tablesOf(shape: Shape): string[] {
-  return shape.tables.flatMap((t, i) => {
+/** What makes each of the server's tables here, with the triggers that record its writes. */
+export function tablesOf(shape: Shape): string[][] {
+  return shape.tables.map((t, i) => {
     const s = statements(t);
     const sent = t.columns.filter((c) => c.generated === undefined);
     const later = sent.filter((c) => c.later).map((c) => c.name);

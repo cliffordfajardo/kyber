@@ -32,16 +32,8 @@ const DDL = `
   create function shop.finish(i text) returns void language plpgsql as $$ begin update shop.item set done = true where id = i; end $$;
   -- The server's own, each for its own reason.
   create function shop.revoked_price() returns int language sql as $$ select 41 $$; revoke execute on function shop.revoked_price() from public;
-  create function shop.stock_words() returns bigint language plpgsql as $$ begin return (select count(*) from shop.stock); end $$;
   create function shop.as_owner() returns int security definer language sql as $$ select 99 $$;
   create function shop.tells() returns void language sql as $$ select pg_notify('hook', 'sk_live') $$;
-  create function shop.builds() returns void language plpgsql as $$ begin execute 'select 1'; end $$;
-  create function shop.hides() returns bigint language plpgsql as $$ begin return (select count(*) from shop.U&"st\\006fck"); end $$;
-  create function shop.odd_name() returns bigint language plpgsql as $$ declare "a--b" bigint; begin "a--b" := 1; return (select "a--b" + count(*) from shop.stock); end $$;
-  create function shop.odd_string() returns text language plpgsql as $$ begin return E'it\\'s' || current_user || ''; end $$;
-  create function shop.xml() returns xml language sql as $$ select query_to_xml('select 1', true, true, '') $$;
-  create function shop.calls_owner() returns int language sql as $$ select shop.as_owner() + 1 $$;
-  create function shop.costs() returns bigint language sql as $$ select sum(cost) from shop.item $$;
   create procedure shop.finish_all() language sql as $$ update shop.item set done = true $$;
   create view shop.stock_view as select words from shop.stock;
   create view shop.unshared_view as select id from shop.item;
@@ -341,4 +333,10 @@ live("an enum with no labels keeps no device from opening", async (w) => {
   const ada = w.device("ada");
   await ada.sync();
   assert.deepEqual((await ada`select none_yet() as n`)[0]!.n, null);
+});
+
+live("a function that a browser cannot make says why, and is not left out", async (w) => {
+  await shop(w, ITEMS, [...RUNS, "shop.stocked"]);
+  await w.sql.unsafe("create or replace function shop.stocked() returns setof shop.stock language sql as $$ select * from shop.stock $$").simple();
+  await assert.rejects(async () => await w.device("ada")`select from shop.item`, { code: "42704", message: /shop\.stock/ });
 });

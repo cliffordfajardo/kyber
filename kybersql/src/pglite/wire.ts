@@ -51,8 +51,6 @@ export interface ColumnShape {
   type: string;
   /** The domain it is of, where the device has it. */
   domain?: string;
-  /** Its default, its expression or its domain uses the app's own functions. */
-  own?: true;
   /** Its text sorts as a language's words do, not by their bytes. */
   sorted?: true;
   notNull: boolean;

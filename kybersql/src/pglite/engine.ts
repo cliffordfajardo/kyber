@@ -4,8 +4,8 @@
 // goes to all of them as an `EngineEvent`.
 import type { Extension, PGlite, Results, Transaction } from "@electric-sql/pglite";
 import { type Bound, ConnectionError, deferred, elementOf, type Field, PostgresError, quote, serialize } from "./sql.ts";
-import { CLEAR, deleteRows, dropOf, emptyTable, insertRows, named, plainer, STORE, tablesOf, typesOf } from "./store.ts";
-import { type Answers, type Change, DEVICE, type Down, type Made, type Refusal, type Shape, SHAPE, type TableId, type Text, type Up, USER, type Write, WRITES } from "./wire.ts";
+import { CLEAR, deleteRows, dropOf, emptyTable, insertRows, named, STORE, tablesOf, typesOf } from "./store.ts";
+import { type Answers, type Change, DEVICE, type Down, type Refusal, type Shape, SHAPE, type TableId, type Text, type Up, USER, type Write, WRITES } from "./wire.ts";
 
 /**
  * `live`: the device follows the server. `connecting`: it does not for now, and tries again by itself;
@@ -553,32 +553,24 @@ export class Engine {
             return e;
           }
         };
-        /** Makes the app's own, in whatever order they need each other, and says what cannot be yet. */
-        const make = async (all: Made[]) => {
-          let left = all;
-          for (let n = -1; left.length && n !== left.length; ) {
-            n = left.length;
-            const still: Made[] = [];
-            for (const made of left) {
-              let failed: unknown = true;
-              for (const way of [made.sql, made.or]) if (way !== undefined && (failed = await attempt(way)) === undefined) break;
-              if (failed !== undefined) still.push(made);
-            }
-            left = still;
-          }
-          return left;
-        };
         if (old) {
           for (const { drop } of [...old.made].reverse()) await attempt(drop);
           for (const statement of dropOf(old)) await tx.exec(statement);
         }
         await tx.query("select set_config('search_path', $1, false)", [shape.search_path]);
         for (const statement of typesOf(shape)) await tx.exec(statement).catch((e) => Promise.reject(this.#unmakeable(e)));
-        // One that reads a table is made before the table is: a default may need it.
+        // A table's default may need a function, and a function or a view a table: what cannot be made yet is tried again after the others.
         await tx.exec("set local check_function_bodies = off");
-        const later = await make(shape.made);
-        if ((await attempt(...tablesOf(shape))) !== undefined) for (const statement of tablesOf((shape = plainer(shape)))) await tx.exec(statement).catch((e) => Promise.reject(this.#unmakeable(e)));
-        await make(later);
+        for (let left = [...shape.made.map(({ sql, or }) => [[sql], ...(or === undefined ? [] : [[or]])]), ...tablesOf(shape).map((table) => [table])]; left.length; ) {
+          const still: typeof left = [];
+          let failed: unknown;
+          for (const ways of left) {
+            for (const way of ways) if ((failed = await attempt(...way)) === undefined) break;
+            if (failed !== undefined) still.push(ways);
+          }
+          if (still.length === left.length) throw this.#unmakeable(failed);
+          left = still;
+        }
         for (const statement of [...shape.also, ...shape.triggers]) await attempt(statement);
       }
       const rows = new Map<number, { keys: string[]; rows: Text[][] }>();

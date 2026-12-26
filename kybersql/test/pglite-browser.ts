@@ -1,8 +1,10 @@
 // Tabs, as a browser has them, on Node's own BroadcastChannel and Web Locks, with a worker thread for the worker. A tab
 // here is a client; IndexedDB is a directory.
+import assert from "node:assert/strict";
 import { Worker as Thread } from "node:worker_threads";
 import type { PgliteSql } from "../src/pglite/index.ts";
-import type { World } from "./pglite-server.ts";
+import { sleep } from "./helpers.ts";
+import { list, until, type World } from "./pglite-server.ts";
 
 /** The workers there are. */
 export const threads = new Set<WebWorker>();
@@ -51,3 +53,40 @@ export async function tabs(w: World, dataDir: string, run: (tab: () => PgliteSql
     delete (globalThis as any).Worker;
   }
 }
+
+/** A tab's ORM: how it adds a finished todo in a transaction, with `undo` awaited before it commits, and the titles its live query shows. */
+export interface OrmTab {
+  add(title: string, undo: () => Promise<void>): Promise<unknown>;
+  titles(): readonly string[];
+  close(): Promise<unknown>;
+}
+
+/** Two tabs write through an ORM with no network, their transactions overlapping, a third of them undone. Both show what was kept, and the server has each once. */
+export const twoTabWrites = (w: World, dataDir: string, orm: (sql: PgliteSql, listId: string) => Promise<OrmTab>): Promise<void> =>
+  tabs(w, dataDir, async (tab) => {
+    const [one, two] = [tab(), tab()];
+    const id = await list(one, false);
+    await one.sync();
+    await two`select from lists`;
+    const both = [await orm(one, id), await orm(two, id)] as const;
+    w.offline();
+    const undone = (i: number) => i % 3 === 0;
+    const wrote = await Promise.allSettled(
+      Array.from({ length: 24 }, (_, i) =>
+        both[i % 2]!.add(`t${i}`, async () => {
+          await sleep(i % 5);
+          if (undone(i)) throw new Error("undone");
+        }),
+      ),
+    );
+    wrote.forEach((r, i) => assert.equal(r.status, undone(i) ? "rejected" : "fulfilled", r.status === "rejected" ? String(r.reason) : `t${i}`));
+    const kept = wrote.flatMap((_, i) => (undone(i) ? [] : `t${i}`)).sort();
+    await until("both tabs show them", () => both.every((t) => t.titles().length === kept.length));
+    assert.equal((await w.sql`select from todos`).length, 0);
+    w.online();
+    await one.sync();
+    assert.deepEqual((await w.sql`select title from todos where done order by title collate "C"`).map((t) => t.title), kept);
+    await w.sql`insert into todos (list_id, title, done) values (${id}, 'theirs', true)`;
+    await until("and what the server adds", () => both.every((t) => t.titles().at(-1) === "theirs"));
+    for (const t of both) await t.close();
+  });

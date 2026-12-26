@@ -127,7 +127,7 @@ class Source {
     };
     try {
       const live = await this.#start({ signal, onValue: show, onError: failed });
-      if (live.status === "live") show(live.data);
+      if (live.status === "live") show(Array.isArray(live.data) ? [...live.data] : live.data);
     } catch (e) {
       failed(e);
     }

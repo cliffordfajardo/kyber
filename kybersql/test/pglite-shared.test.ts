@@ -51,6 +51,21 @@ live("one function reads, writes and follows on both", async (w) => {
   assert.deepEqual(await story(w.device("ada")), onServer);
 });
 
+live("a live query's data is one list, changed in place, and its handler is given a new one", async (w) => {
+  for (const sql of [w.as("ada"), w.device("ada")] as Sql[]) {
+    const id = await list(sql, false);
+    await add(sql, { list_id: id, title: "a" });
+    const values: unknown[] = [];
+    await using rows = await find(sql, id).watch({ onValue: (v) => values.push(v) });
+    const { data } = rows;
+    const [first] = data;
+    await add(sql, { list_id: id, title: "b" });
+    await rows.sync();
+    assert.ok(rows.data === data && data[0] === first && values.length === 1 && values[0] !== data);
+    assert.deepEqual([data.length, rows.initialData.length, (values[0] as unknown[]).length], [2, 1, 2]);
+  }
+});
+
 live("a transaction's result is what its function returned: a query's keeps its count, and a list's queries are each sent", async (w) => {
   for (const sql of [w.as("ada"), w.device("ada")] as Sql[]) {
     const id = await list(sql, false);

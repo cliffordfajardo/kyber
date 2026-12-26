@@ -8,7 +8,7 @@ import { layer, type LayerOptions, watch } from "../src/pglite/effect.ts";
 import { type Connection, connection } from "../src/pglite/sql.ts";
 import { comparable, EXPRESSIONS } from "./pglite-effect-types.ts";
 import { sleep } from "./helpers.ts";
-import { tabs } from "./pglite-browser.ts";
+import { tabs, twoTabWrites } from "./pglite-browser.ts";
 import { columnTypesOf } from "./pglite-column-types.ts";
 import { list, until, url, type World, worldOf } from "./pglite-server.ts";
 
@@ -273,30 +273,24 @@ test("a transaction that waits for one of another tab, which waits for it, times
     await b.dispose();
   }));
 
-test("two tabs write through Effect with no network, both show it live, and the server has each once", (w) =>
-  tabs(w, dir(), async (tab) => {
-    const [one, two] = [tab(), tab()];
-    const id = await list(one, false);
-    await one.sync();
-    await two`select from lists`;
-    const runtimes = [one, two].map((sql) => ManagedRuntime.make(layer(sql)));
-    const seen: string[][] = [[], []];
-    const show = (i: number) =>
-      Effect.flatMap(SqlClient.SqlClient, (sql) => Stream.runForEach(watch(sql<{ title: string }>`select title from todos order by title`), (rows) => Effect.sync(() => (seen[i] = rows.map((r) => r.title)))));
-    const fibers = runtimes.map((runtime, i) => runtime.runFork(show(i)));
-    w.offline();
-    const add = (i: number) =>
-      Effect.flatMap(SqlClient.SqlClient, (sql) => sql.withTransaction(Effect.andThen(sql`insert into todos ${sql.insert({ list_id: id, title: `t${i}` })}`, i % 3 ? Effect.void : Effect.fail("undone"))));
-    const wrote = await Promise.all(Array.from({ length: 24 }, (_, i) => runtimes[i % 2]!.runPromiseExit(add(i))));
-    const kept = wrote.flatMap((exit, i) => (Exit.isSuccess(exit) ? [`t${i}`] : [])).sort();
-    assert.equal(kept.length, 16);
-    await until("both tabs show them", () => seen.every((titles) => titles.length === kept.length));
-    assert.equal((await w.sql`select from todos`).length, 0);
-    w.online();
-    await one.sync();
-    assert.deepEqual((await w.sql`select title from todos order by title collate "C"`).map((t) => t.title), kept);
-    await w.sql`insert into todos (list_id, title) values (${id}, 'theirs')`;
-    await until("and what the server adds", () => seen.every((titles) => titles.at(-1) === "theirs"));
-    for (const fiber of fibers) await Effect.runPromise(Fiber.interrupt(fiber));
-    for (const runtime of runtimes) await runtime.dispose();
+test("two tabs write through Effect with no network, their transactions apart, and the server has each once", (w) =>
+  twoTabWrites(w, dir(), async (sql, listId) => {
+    const runtime = ManagedRuntime.make(layer(sql));
+    const run = <A>(program: Program<A>) => runtime.runPromise(Effect.flatMap(SqlClient.SqlClient, (sql) => program(sql, watch)));
+    let titles: string[] = [];
+    void run((sql, watch) => Stream.runForEach(watch(sql<{ title: string }>`select title from todos where done order by title`), (rows) => Effect.sync(() => (titles = rows.map((r) => r.title))))).catch(() => {});
+    return {
+      add: (title, undo) =>
+        run((sql) =>
+          sql.withTransaction(
+            Effect.gen(function* () {
+              const [made] = yield* sql<{ id: string }>`insert into todos ${sql.insert({ list_id: listId, title })} returning id`;
+              yield* Effect.tryPromise(undo);
+              yield* sql`update todos set done = true where id = ${made!.id}`;
+            }),
+          ),
+        ),
+      titles: () => titles,
+      close: () => runtime.dispose(),
+    };
   }));
