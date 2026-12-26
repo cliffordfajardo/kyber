@@ -1,7 +1,14 @@
 // What the type check shows of `Sql` from `kybersql/pglite`, which kybersql's client is one of and the browser's
 // is another: nothing here runs. The typecheck holds each line, and each expected error to the line below it.
+import { pgTable, text, timestamp } from "drizzle-orm/pg-core";
+import { drizzle as onServer, type PostgresJsDatabase } from "drizzle-orm/postgres-js";
+import { Kysely } from "kysely";
+import { live as liveDrizzle } from "../src/drizzle.ts";
 import type { exact, Sql as ServerSql, TransactionSql as ServerTransaction } from "../src/index.ts";
+import { live as liveKysely, liveQueries } from "../src/kysely.ts";
+import { drizzle } from "../src/pglite/drizzle.ts";
 import type { Fragment, PgliteSql, Sql, TransactionSql } from "../src/pglite/index.ts";
+import { dialect } from "../src/pglite/kysely.ts";
 import { useLive } from "../src/pglite/react.ts";
 
 type Todo = { id: string; title: string; created_at: Date };
@@ -46,6 +53,30 @@ export async function rows(sql: Sql) {
   live.data[0]!.title satisfies string;
 }
 useLive(open(device, device`true`)).data?.[0]?.created_at satisfies Date | undefined;
+
+// An ORM's database is one type on both, and its live queries give its rows.
+const table = pgTable("todos", { id: text().primaryKey(), at: timestamp().notNull() });
+const schema = { table };
+export const addTodo = (db: PostgresJsDatabase<typeof schema>) => db.insert(table).values({ id: "1", at: new Date() });
+const onDevice = drizzle(device, { schema });
+addTodo(onDevice), addTodo(onServer(server, { schema }));
+export async function orm(sql: Sql, kysely: Kysely<{ todos: Todo }>) {
+  await using list = await sql.watch(liveDrizzle(onDevice.select().from(table)), { key: (t) => t.id, onAdded: (e) => e.row.at satisfies Date });
+  list.data[0]!.at satisfies Date;
+  await using one = await sql.watch(liveDrizzle(onDevice.query.table.findFirst()), { onChanged: (e) => e.value?.at satisfies Date | undefined });
+  one.data?.at satisfies Date | undefined;
+  await using rows = await sql.watch(liveKysely(liveQueries(kysely).selectFrom("todos").select("title")));
+  rows.data[0]!.title satisfies string;
+  // @ts-expect-error: not selected
+  rows.data[0]!.id;
+  // @ts-expect-error: one value has no rows to add
+  await sql.watch(liveDrizzle(onDevice.query.table.findFirst()), { onAdded() {} });
+}
+orm(device, new Kysely({ dialect: dialect(device) })), orm(server, new Kysely({ dialect: dialect(device) }));
+useLive(liveDrizzle(onDevice.query.table.findFirst()), device).data?.at satisfies Date | undefined;
+useLive(todo.id && liveDrizzle(onDevice.select().from(table)), device).data?.[0]?.at satisfies Date | undefined;
+// @ts-expect-error: it names no client
+useLive(liveDrizzle(onDevice.select().from(table)));
 
 export function refused(sql: Sql, tx: TransactionSql) {
   // @ts-expect-error: a column misspelled

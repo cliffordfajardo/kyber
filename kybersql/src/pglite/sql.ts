@@ -2,6 +2,7 @@
 // is, runs on Node's sockets and Buffer and exports none of its parts, so what makes the same
 // `` sql`…` `` the same statement is written again here, from its src/build.js and src/types.js at the
 // version package.json pins; test/pglite-sql.test.ts holds the two together.
+import type { AdaptedQuery } from "../adapted.ts";
 
 /**
  * What the server or the device's own Postgres refused, its fields under postgres.js's names. What kybersql's
@@ -67,6 +68,9 @@ export interface Built {
   params: Bound[];
 }
 
+/** Types an ORM's mapping reads as Postgres's text and writes as text itself, by oid (adapted.ts). */
+export type Raw = NonNullable<AdaptedQuery.Props["raw"]>;
+
 /** A query or a fragment, as its template and values. */
 export interface Template {
   readonly [isTemplate]: true;
@@ -74,11 +78,22 @@ export interface Template {
   readonly args: readonly unknown[];
   /** Whether it came from a tagged template: `unsafe` text is itself, and its values its parameters. */
   readonly tagged: boolean;
+  readonly raw?: Raw | undefined;
+}
+
+/** What a dialect that runs transactions itself is given (kysely.ts): the device's connection, without `begin()`'s function. */
+export const connection = Symbol("connection");
+export interface Connection {
+  begin(mode: string): Promise<string>;
+  end(tx: string, commit: boolean): Promise<void>;
+  query(text: string, parameters: readonly unknown[], tx?: string): Promise<Record<string, unknown>[] & { count: number; command: string }>;
 }
 
 export const isTemplate = Symbol("template");
 /** What tells one query from another: the client that made it, and its text and values. react.ts asks. */
 export const asked = Symbol("asked");
+/** Values as one text. What JSON has no word for is told apart all the same. */
+export const keyOf = (x: unknown): string => JSON.stringify(x, (_, v) => (typeof v === "bigint" || (typeof v === "number" && !Number.isFinite(v)) ? `${typeof v} ${v}` : v));
 const template = (x: unknown): x is Template => typeof x === "object" && x !== null && (x as Partial<Template>)[isTemplate] === true;
 
 class NotTagged {
@@ -131,7 +146,9 @@ export class Parameter {
 export function build(query: Template): Built {
   const params: Bound[] = [];
   if (query.tagged) return { text: stringify(query, params), params };
-  for (const x of query.args) bind(x, params);
+  // An ORM has made JSON text already. Any other type's text is itself either way.
+  const written = query.raw?.bind?.some((oid) => JSON_TYPES.includes(oid));
+  for (const x of query.args) written && typeof x === "string" ? params.push({ oid: 0, text: x }) : bind(x, params);
   return { text: query.strings[0]!, params };
 }
 

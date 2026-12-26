@@ -51,6 +51,14 @@
       "types": "./dist/pglite/index.d.ts",
       "default": "./dist/pglite/index.js"
     },
+    "./pglite/drizzle": {
+      "types": "./dist/pglite/drizzle.d.ts",
+      "default": "./dist/pglite/drizzle.js"
+    },
+    "./pglite/kysely": {
+      "types": "./dist/pglite/kysely.d.ts",
+      "default": "./dist/pglite/kysely.js"
+    },
     "./pglite/react": {
       "types": "./dist/pglite/react.d.ts",
       "default": "./dist/pglite/react.js"

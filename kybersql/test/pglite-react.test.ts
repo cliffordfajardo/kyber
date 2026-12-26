@@ -1,8 +1,13 @@
 // `useLive` (pglite/react.ts) in React's own renderer, on a device and the server it follows.
 import assert from "node:assert/strict";
 import { mock } from "node:test";
+import { count, desc, eq } from "drizzle-orm";
+import { boolean, pgTable, text } from "drizzle-orm/pg-core";
 import { Window } from "happy-dom";
+import { live as liveDrizzle } from "../src/drizzle.ts";
+import { drizzle } from "../src/pglite/drizzle.ts";
 import { postgres, type PgliteSql } from "../src/pglite/index.ts";
+import type { LiveState } from "../src/pglite/react.ts";
 import { sleep } from "./helpers.ts";
 import { list, worldOf } from "./pglite-server.ts";
 
@@ -26,7 +31,7 @@ function page<P extends object>(component: (props: P) => any) {
   };
   return { shows, render: (props: P) => act(() => root.render(createElement(StrictMode, null, createElement(component, props)))), unmount: () => act(() => root.unmount()) };
 }
-const show = ({ data, status, error }: ReturnType<typeof useLive<Row[]>>) => `${status}:${data?.map((r) => r.title).join(",") ?? ""}${error ? `:${(error as { code?: string }).code}` : ""}`;
+const show = ({ data, status, error }: LiveState<Row[]>) => `${status}:${data?.map((r) => r.title).join(",") ?? ""}${error ? `:${(error as { code?: string }).code}` : ""}`;
 
 live("a component shows a query written in place, its changes, and another when its values are others", async (w) => {
   const ada = w.device("ada");
@@ -90,6 +95,45 @@ live("components that read one query share it, and the last to go ends it", asyn
   await ada`insert into lists ${ada({ title: "unseen" })}`;
   await sleep(200);
   assert.equal(seen.size, 2);
+});
+
+live("a component shows an ORM's query, a new one at every render, and starts it once", async (w) => {
+  const ada = w.device("ada");
+  await list(ada);
+  const lists = pgTable("lists", { title: text().notNull(), shared: boolean() });
+  // The same table to Postgres, its title read otherwise.
+  const loud = pgTable("lists", { title: text().$type<"loud">().notNull(), shared: boolean() });
+  loud.title.mapFromDriverValue = (x) => String(x).toUpperCase() as "loud";
+  const db = drizzle(ada, { schema: { lists } });
+  let started = 0;
+  const sql = Object.assign(Object.create(ada) as PgliteSql, { watch: (...args: [any, any]) => (started++, ada.watch(...args)) });
+  const { render, shows, unmount } = page(({ title, on = sql }: { title: string | false; on?: PgliteSql }) => {
+    const rows = useLive(title !== false && liveDrizzle(db.select({ title: lists.title }).from(lists).where(eq(lists.title, title))), on);
+    const total = useLive(liveDrizzle(db.select({ n: count() }).from(lists)), on);
+    const last = useLive(liveDrizzle(db.query.lists.findFirst({ orderBy: desc(lists.title), where: eq(lists.shared, true) })), on);
+    return `${show(rows)} ${total.data?.[0]?.n} ${last.status}:${last.data?.title}`;
+  });
+  await render({ title: "home" });
+  await shows("live:home 1 live:home");
+  const before = started;
+  for (let i = 0; i < 5; i++) await render({ title: "home" });
+  await act(async () => void (await ada`insert into lists ${ada({ title: "zoo", shared: true })}`));
+  await shows("live:home 2 live:zoo");
+  assert.equal(started, before, "a render does not start another");
+  await render({ title: "zoo" });
+  await shows("live:zoo 2 live:zoo");
+  await render({ title: false });
+  await act(async () => void (await ada`delete from lists`));
+  await shows("connecting: 0 live:undefined");
+  await unmount();
+
+  await list(ada);
+  const Reads = ({ of }: { of: typeof lists }) => useLive(liveDrizzle(db.select({ title: of.title }).from(of)), ada).data?.map((r) => r.title).join() ?? "";
+  const two = page(() => [createElement(Reads, { of: lists, key: 1 }), createElement(Reads, { of: loud as never, key: 2 })] as any);
+  await two.render({});
+  await two.shows("homeHOME");
+  await two.unmount();
+  assert.throws(() => renderToString(createElement(() => show((useLive as any)(liveDrizzle(db.select().from(lists)))))), /names no client/);
 });
 
 live("what fails is said, a value that is undefined too, and a new reader tries again", async (w) => {

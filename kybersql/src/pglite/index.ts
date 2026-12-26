@@ -10,10 +10,11 @@
 import type { Extension } from "@electric-sql/pglite";
 import type pg from "postgres";
 import type { Helper } from "postgres";
+import { type AdaptedList, type AdaptedQuery, type AdaptedResult, adaptedProps, adaptedQuery } from "../adapted.ts";
 import { diff } from "../diff.ts";
 import type { LiveBatch, LiveEvent, LiveQuery, LiveQueryOptions, LiveStatus, SyncOptions, WatchHandlers } from "../live.ts";
 import { Engine, type EngineEvent, type RawChange, type RawResult, type SyncStatus } from "./engine.ts";
-import { asked, Builder, type Built, build, ConnectionError, controls, generic, Identifier, isTemplate, Join, JOIN, Parameter, reader, type Template } from "./sql.ts";
+import { asked, Builder, type Built, build, type Connection, connection, ConnectionError, controls, generic, Identifier, isTemplate, Join, JOIN, keyOf, Parameter, type Raw, reader, type Template } from "./sql.ts";
 import { type Host, Tabs } from "./tabs.ts";
 import type { Text } from "./wire.ts";
 
@@ -114,10 +115,10 @@ export type RowList<T extends Rows> = T & Iterable<NonNullable<T[number]>> & Res
 type Value = pg.ParameterOrFragment<never> | Parameter | Fragment | readonly Fragment[];
 /** What stands for `$1`, `$2` in a text. */
 type Params = readonly pg.ParameterOrJSON<never>[];
-export type WatchOptions<T extends Rows> = Pick<LiveQueryOptions<T, true>, "key" | "signal" | "onError"> & WatchHandlers<T, true>;
+export type WatchOptions<T, L extends boolean = true> = Pick<LiveQueryOptions<T, L>, "key" | "signal" | "onError"> & WatchHandlers<T, L>;
 
 /** A live query on the device: kybersql's handle, less what only a server has. Its `sync()` waits for the server, as kybersql's does, and so rejects with no network. */
-export type LocalLiveQuery<T extends Rows> = Pick<LiveQuery<T, true>, "status" | "initialData" | "data" | "sync" | "close" | "batches" | typeof Symbol.asyncIterator | typeof Symbol.asyncDispose>;
+export type LocalLiveQuery<T, L extends boolean = true> = Pick<LiveQuery<T, L>, "status" | "initialData" | "data" | "sync" | "close" | "batches" | typeof Symbol.asyncIterator | typeof Symbol.asyncDispose>;
 
 /** A query in a transaction, which cannot be live: nobody else can see its rows yet. */
 export interface Statement<T extends Rows> extends Promise<RowList<T>> {
@@ -211,6 +212,8 @@ export interface Sql extends LiveTag, Tag, Helpers, AsyncDisposable {
   watch<T extends Rows = Row[]>(query: string, parameters?: Params, options?: WatchOptions<T>): Promise<LocalLiveQuery<T>>;
   /** A plain SQL string with no parameters, live: `sql.watch("select …", options)`. */
   watch<T extends Rows = Row[]>(query: string, options: WatchOptions<T>): Promise<LocalLiveQuery<T>>;
+  /** An ORM's query, live, its rows as the ORM returns them: `sql.watch(live(db.select().from(todos)))`, with `live` from kybersql/drizzle or kybersql/kysely. */
+  watch<Q extends AdaptedQuery>(query: Q, options?: WatchOptions<AdaptedResult<Q>, AdaptedList<Q>>): Promise<LocalLiveQuery<AdaptedResult<Q>, AdaptedList<Q>>>;
   /** Closes the client. What a device has not sent stays there, and goes when it is next opened. */
   end(): Promise<void>;
 }
@@ -295,13 +298,14 @@ export function postgres(url: string, options: Options = {}): PgliteSql {
     })());
 
   const tag = (run: Run, watch?: OpenWatch) => {
-    const query = (strings: readonly string[], args: readonly unknown[], tagged: boolean) => new Query(strings, args, tagged, run, watch);
+    const query = (strings: readonly string[], args: readonly unknown[], tagged: boolean, raw?: Raw) => new Query(strings, args, tagged, run, watch, raw);
     const sql = (first: any, ...rest: unknown[]) => {
       if (Array.isArray(first?.raw)) return query(first as unknown as string[], rest, true);
       return typeof first === "string" && !rest.length ? new Identifier(first) : new Builder(first, rest);
     };
     return Object.assign(sql, {
-      unsafe: (text: string, parameters: readonly unknown[] = []) => (parameters.length ? query([text], parameters, false) : query([text], [], false).simple()),
+      // `raw` is drizzle.ts's.
+      unsafe: (text: string, parameters: readonly unknown[] = [], { raw }: { raw?: Raw } = {}) => (parameters.length ? query([text], parameters, false, raw) : query([text], [], false, raw).simple()),
       json: (x: unknown) => new Parameter(x, 3802),
       typed: (x: unknown, oid: number) => new Parameter(x, oid),
     });
@@ -317,14 +321,19 @@ export function postgres(url: string, options: Options = {}): PgliteSql {
     );
     return asked.finally(() => clearTimeout(timer));
   };
+  const begin = async (mode: string): Promise<string> => {
+    const tx: string = await patiently(host.call("begin", { mode }));
+    transactions++;
+    return tx;
+  };
   const catchUp = ({ timeout = 10_000 }: SyncOptions = {}): Promise<void> => host.call("sync", { timeout });
   const call = async (built: Built, simple: boolean, tx?: string, watch = false): Promise<RawResult | RawResult[]> => {
     if (controls(built.text, tx !== undefined)) throw tx === undefined ? generic("UNSAFE_TRANSACTION", "A transaction begins with sql.begin(): every tab shares the device's one connection, and would be in one begun by a statement") : new TypeError("A transaction ends with its function: it commits when the function resolves, and rolls back when it throws");
     return host.call("query", { ...built, simple, ...(tx !== undefined && { tx }), ...(watch && { watch }) });
   };
-  const openWatch: OpenWatch = async (built, options) => {
+  const openWatch: OpenWatch = async (built, options, decode) => {
     if (ending) throw new ConnectionError("CONNECTION_ENDED", "The client has ended");
-    const watch = new Watch<any>(() => call(built, false, undefined, true) as Promise<RawResult>, options, () => watches.delete(watch), catchUp);
+    const watch = new Watch<any>(() => call(built, false, undefined, true) as Promise<RawResult>, options, () => watches.delete(watch), catchUp, decode);
     // Heard from before its first rows are read, so that no change falls between.
     watches.add(watch);
     await patiently(watch.open());
@@ -406,8 +415,7 @@ export function postgres(url: string, options: Options = {}): PgliteSql {
     {
       async begin(...args: [Scoped] | [string, Scoped]) {
         const [mode, run] = args.length === 1 ? ["", args[0]] : args;
-        const tx = await patiently(host.call("begin", { mode: normal(mode) }));
-        transactions++;
+        const tx = await begin(normal(mode));
         try {
           return await transaction(tx, mode, run);
         } finally {
@@ -420,7 +428,15 @@ export function postgres(url: string, options: Options = {}): PgliteSql {
           const [parameters, options] = Array.isArray(rest[0]) ? rest : [[], rest[0]];
           return openWatch(build({ [isTemplate]: true, strings: [first], args: parameters, tagged: false }), options ?? {});
         }
-        if (!(first instanceof Query)) throw new TypeError("sql.watch() takes a query of this sql's, or SQL as text. Standard Queries and the ORM adapters do not run on a device yet");
+        if (adaptedQuery(first)) {
+          const { text, params, rows, row, result, raw } = adaptedProps(first);
+          const read = (of: RawResult): RowReader => {
+            const one = rowReader(of, rows === "array", raw?.read);
+            return row ? (x) => row(one(x)) : one;
+          };
+          return openWatch(build({ [isTemplate]: true, strings: [text], args: params, tagged: false, raw }), rest[0] ?? {}, { read, result });
+        }
+        if (!(first instanceof Query)) throw new TypeError("sql.watch() takes a query of this sql's, an ORM's as live(query), or SQL as text. Standard Queries do not run on a device yet");
         if (!first.isOf(openWatch)) throw new TypeError("A query runs on the client that made it, as its user: watch it through that sql");
         return first.watch(rest[0]);
       },
@@ -439,6 +455,15 @@ export function postgres(url: string, options: Options = {}): PgliteSql {
       [Symbol.asyncDispose]: end,
     },
   );
+  const own: Connection = {
+    begin,
+    end: (tx, commit) => host.call("end", { tx, commit }).finally(() => transactions--),
+    async query(text, args, tx) {
+      const sent = call(build({ [isTemplate]: true, strings: [text], args, tagged: false }), false, tx);
+      return resultOf((await (tx === undefined ? patiently(sent) : sent)) as RawResult, false);
+    },
+  };
+  Object.defineProperty(sql, connection, { value: own });
   Object.defineProperty(sql, "status", { get: () => status, enumerable: true });
   return sql as unknown as PgliteSql;
 }
@@ -473,15 +498,16 @@ const rowWrite = (c: RawChange): RowWrite => ({ table: c.table, kind: c.kind, ke
 
 type RowReader = (row: Text[]) => any;
 
-function rowReader({ fields }: RawResult, arrays = false): RowReader {
-  const readers = fields.map(([, oid, element]) => reader(oid, element));
+/** `asText`: the types left as Postgres's text. */
+function rowReader({ fields }: RawResult, arrays = false, asText: readonly number[] = []): RowReader {
+  const readers = fields.map(([, oid, element]) => (asText.includes(oid) ? (x: string) => x : reader(oid, element)));
   const read = (row: Text[]) => row.map((text, i) => (text === null ? null : readers[i]!(text)));
   return arrays ? read : (row) => Object.fromEntries(read(row).map((v, i) => [fields[i]![0], v]));
 }
 
 /** Rows as postgres.js gives them: an array, with what the statement did beside it. */
-function resultOf(raw: RawResult, arrays: boolean): any {
-  const rows = raw.rows.map(rowReader(raw, arrays));
+function resultOf(raw: RawResult, arrays: boolean, asText?: readonly number[]): any {
+  const rows = raw.rows.map(rowReader(raw, arrays, asText));
   const columns = raw.fields.map(([name, type]) => ({ name, type }));
   for (const [key, value] of Object.entries({ count: raw.count, command: raw.command, columns })) Object.defineProperty(rows, key, { value, enumerable: false });
   return rows;
@@ -492,7 +518,13 @@ function resultOf(raw: RawResult, arrays: boolean): any {
 
 /** Sends a query, which is built once it is known to go, and in the same turn. */
 type Run = (built: () => Built, simple: boolean) => Promise<RawResult | RawResult[]>;
-type OpenWatch = (built: Built, options: AnyWatch) => Promise<Watch<any>>;
+/** How a live query's rows are read, and, where they make one value, what makes it. */
+interface Decode {
+  read(raw: RawResult): RowReader;
+  result?: ((rows: any[]) => unknown) | undefined;
+}
+const AS_THEY_ARE: Decode = { read: (raw) => rowReader(raw) };
+type OpenWatch = (built: Built, options: AnyWatch, decode?: Decode) => Promise<Watch<any>>;
 type AnyWatch = Pick<LiveQueryOptions<any, true>, "key" | "signal" | "onError"> & WatchHandlers<any, true>;
 
 class Query extends Promise<any> implements Template {
@@ -500,6 +532,7 @@ class Query extends Promise<any> implements Template {
   readonly strings: readonly string[];
   readonly args: readonly unknown[];
   readonly tagged: boolean;
+  readonly raw: Raw | undefined;
   readonly #run: Run;
   readonly #open: OpenWatch | undefined;
   readonly #settle: { resolve(x: unknown): void; reject(e: unknown): void };
@@ -507,13 +540,14 @@ class Query extends Promise<any> implements Template {
   #simple = false;
   #arrays = false;
 
-  constructor(strings: readonly string[], args: readonly unknown[], tagged: boolean, run: Run, open: OpenWatch | undefined) {
+  constructor(strings: readonly string[], args: readonly unknown[], tagged: boolean, run: Run, open: OpenWatch | undefined, raw?: Raw) {
     let settle!: { resolve(x: unknown): void; reject(e: unknown): void };
     super((resolve, reject) => (settle = { resolve, reject }));
     this.#settle = settle;
     this.strings = strings;
     this.args = args;
     this.tagged = tagged;
+    this.raw = raw;
     this.#run = run;
     this.#open = open;
   }
@@ -527,8 +561,9 @@ class Query extends Promise<any> implements Template {
     if (this.#sent) return this;
     this.#sent = true;
     // Built in the turn it was sent in, so that a row changed after is not what goes.
+    const rows = (raw: RawResult) => resultOf(raw, this.#arrays, this.raw?.read);
     try {
-      this.#run(() => build(this), this.#simple).then((raw) => this.#settle.resolve(Array.isArray(raw) ? raw.map((r) => resultOf(r, this.#arrays)) : resultOf(raw, this.#arrays)), this.#settle.reject);
+      this.#run(() => build(this), this.#simple).then((raw) => this.#settle.resolve(Array.isArray(raw) ? raw.map(rows) : rows(raw)), this.#settle.reject);
     } catch (e) {
       this.#settle.reject(e);
     }
@@ -563,8 +598,7 @@ class Query extends Promise<any> implements Template {
   [asked](): { client: OpenWatch | undefined; key: string } {
     let key: string;
     try {
-      // What JSON has no word for is told apart all the same.
-      key = JSON.stringify(build(this), (_, v) => (typeof v === "bigint" || (typeof v === "number" && !Number.isFinite(v)) ? `${typeof v} ${v}` : v));
+      key = keyOf(build(this));
     } catch (e) {
       // A query that cannot be built says so where it is run.
       key = String(e);
@@ -593,16 +627,17 @@ class Query extends Promise<any> implements Template {
 // ---------------------------------------------------------------------------------------------
 // Live queries.
 
-/** A query on the device, run again after each commit there and told apart from its last result by its rows. */
+/** A query on the device, run again after each commit there and told apart from its last result by its rows. `data` is the list of them, or the one value they make. */
 class Watch<R> {
   readonly #run: () => Promise<RawResult>;
   readonly #options: AnyWatch;
   readonly #leave: () => void;
   readonly #catchUp: (options?: SyncOptions) => Promise<void>;
+  readonly #decode: Decode;
   readonly #readers = new Set<Reader<LiveBatch<R[], true>>>();
   status: LiveStatus = "connecting";
-  data: R[] = [];
-  initialData: readonly R[] = [];
+  data: any = [];
+  initialData: any = [];
   #ids: string[] = [];
   #sigs: string[] = [];
   #failure: { e: unknown } | undefined;
@@ -610,8 +645,9 @@ class Watch<R> {
   #running: Promise<void> | undefined;
   #stale = false;
 
-  constructor(run: () => Promise<RawResult>, options: AnyWatch, leave: () => void, catchUp: (options?: SyncOptions) => Promise<void>) {
+  constructor(run: () => Promise<RawResult>, options: AnyWatch, leave: () => void, catchUp: (options?: SyncOptions) => Promise<void>, decode = AS_THEY_ARE) {
     this.#run = run;
+    this.#decode = decode;
     this.#catchUp = catchUp;
     this.#options = options;
     this.#leave = leave;
@@ -628,7 +664,7 @@ class Watch<R> {
       this.#leave();
       throw e;
     }
-    this.initialData = Object.freeze([...this.data]);
+    this.initialData = this.#decode.result ? this.data : Object.freeze([...this.data]);
     this.status = "live";
     signal?.addEventListener("abort", () => this.ended(undefined), { once: true });
     if (this.#stale) this.stale();
@@ -660,11 +696,18 @@ class Watch<R> {
   }
 
   #apply(raw: RawResult): LiveBatch<R[], true> {
-    const read = rowReader(raw);
+    const read = this.#decode.read(raw);
+    const { result } = this.#decode;
     const key = this.#options.key as ((row: R) => unknown) | undefined;
-    const old = this.data;
+    const old: R[] = this.data;
     const [oldIds, oldSigs] = [this.#ids, this.#sigs];
     const sigs = raw.rows.map((r) => JSON.stringify(r));
+    if (result) {
+      const same = this.status === "live" && sigs.length === oldSigs.length && sigs.every((s, i) => s === oldSigs[i]);
+      this.#sigs = sigs;
+      if (!same) this.data = result(raw.rows.map(read));
+      return { events: same ? [] : [{ kind: "changed", value: this.data, previous: old, txids: [] }], value: this.data, txids: [], resynced: false } as unknown as LiveBatch<R[], true>;
+    }
     // A row whose text is as it was is the object it was, for whatever draws them.
     const kept = new Map(oldSigs.map((s, i) => [s, old[i]!]));
     const rows = raw.rows.map((r, i): R => kept.get(sigs[i]!) ?? read(r));
