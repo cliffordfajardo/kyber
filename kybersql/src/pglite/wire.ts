@@ -47,9 +47,9 @@ export interface ColumnShape {
 }
 
 /** A row's table, by its place in `Shape.tables`, and its key as Postgres prints a `text[]`. */
-export type Gone = [table: string, key: string];
+type Gone = [table: string, key: string];
 /** A row, its values in the order of its table's columns. */
-export type Put = [table: string, key: string, row: Text[]];
+type Put = [table: string, key: string, row: Text[]];
 
 export interface Down {
   /** First where the device's tables are not these: every row it holds goes with its tables. */

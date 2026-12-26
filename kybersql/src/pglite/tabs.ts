@@ -42,7 +42,7 @@ export type Call = { from: string; /** The worker it is for: one that leads afte
 export type Reply = { leader: string } | /** Whether it was begun: what was not is safe to ask of the next. */ { to: string; id: number; taken: boolean } | { to: string; id: number; value: unknown } | { to: string; id: number; error: Wired } | { emitted: EngineEvent };
 
 /** An error as a message carries it: structured clones keep neither its class nor its fields. */
-export interface Wired {
+interface Wired {
   name: string;
   message: string;
   fields: Record<string, unknown>;
@@ -52,7 +52,7 @@ export const wired = (e: unknown): Wired => {
   const fields = Object.fromEntries(Object.entries(e as object).filter(([k, v]) => k !== "name" && (typeof v === "string" || typeof v === "number")));
   return { name, message, fields };
 };
-export function unwired({ name, message, fields }: Wired): Error {
+function unwired({ name, message, fields }: Wired): Error {
   if (name === "PostgresError") return new PostgresError({ ...fields, message, code: String(fields.code) });
   if (name === "ConnectionError") return new ConnectionError(String(fields.code), message);
   return Object.assign(new Error(message), { name }, fields);

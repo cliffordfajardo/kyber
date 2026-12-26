@@ -65,7 +65,7 @@ export function watch<A extends object>(statement: Statement.Statement<A>): Stre
 type Transform = (<A extends object>(rows: ReadonlyArray<A>) => ReadonlyArray<A>) | undefined;
 
 /** What Effect sends to end a transaction it undoes, told by the comment from a ROLLBACK in a statement, which the device refuses. */
-const ROLLBACK = "ROLLBACK -- kybersql";
+const ROLLBACK = `ROLLBACK -- ${Math.random()}`;
 
 const clientOf = (on: Connection, { transformResultNames, transformQueryNames, transformJson }: LayerOptions) =>
   Effect.map(
@@ -113,15 +113,16 @@ class Held implements SqlConnection.Connection {
   readonly #on: Connection;
   /** The transaction, asked for and perhaps not begun yet. */
   #tx: Promise<string> | undefined;
-  /** Whether it has ended, here or with the tab that ran the database. */
   #over = false;
+  /** Whether the tab that ran the database took it along. It is still to be ended, and a commit then says it is gone. */
+  #lost = false;
 
   constructor(on: Connection) {
     this.#on = on;
   }
 
   get open(): boolean {
-    return !this.#over;
+    return !this.#over && !this.#lost;
   }
 
   begin(statement = "begin") {
@@ -155,7 +156,7 @@ class Held implements SqlConnection.Connection {
     try {
       return await this.#on.run(statement, tx);
     } catch (e) {
-      if (isClosed(e)) this.#over = true;
+      if (isClosed(e)) this.#lost = true;
       throw e;
     }
   }
@@ -190,6 +191,9 @@ class Held implements SqlConnection.Connection {
       const own = new Held(this.#on);
       own.#tx = this.#on.begin("");
       try {
+        // One nobody waits for any more is not sent, however long the device took to be free.
+        await own.#tx;
+        signal.throwIfAborted();
         const results = await sent(own);
         signal.throwIfAborted();
         await own.#end(true);

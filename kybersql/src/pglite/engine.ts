@@ -28,12 +28,12 @@ export interface RawChange {
   new?: Record<string, Typed>;
   old?: Record<string, Typed>;
 }
-export interface RawRefused {
+interface RawRefused {
   seq: number;
   refusal: Refusal;
   changes: RawChange[];
 }
-export interface RawConflict {
+interface RawConflict {
   table: TableId;
   key: Record<string, Typed>;
   columns: Record<string, { mine: Typed; theirs: Typed }>;

@@ -148,12 +148,20 @@ function subject(value: string): string | undefined {
   }
 }
 
+function decoded(header: string): string {
+  try {
+    return decodeURIComponent(header);
+  } catch {
+    throw new Refused(400, `The ${USER} header is not URL encoded`);
+  }
+}
+
 /** The answer to a POST, or to a request turned away; nothing for a stream, which has begun. */
 async function handle(asked: Asked, root: Sql, user: Sql, { client: key, identity }: Made, options: SyncTablesOptions, open: () => Outlet): Promise<{ status: number; body: string } | undefined> {
   const { tables } = options;
   try {
     if (asked.method !== "GET" && asked.method !== "POST") throw new Refused(405, "A device reads with GET and writes with POST");
-    const device = { id: asked.header(DEVICE) ?? "", owner: decodeURIComponent(asked.header(USER) ?? "") };
+    const device = { id: asked.header(DEVICE) ?? "", owner: decoded(asked.header(USER) ?? "") };
     if (!/^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/.test(device.id)) throw new Refused(400, "This route answers postgres(url) from kybersql/pglite");
     belongs(device.owner, identity);
     if (asked.method === "POST") {
@@ -430,6 +438,9 @@ const passing = (e: unknown): string | undefined => {
   return /^(08|40|53|57|58|55P03|XX)/.test(code) ? code : undefined;
 };
 
+/** Whether a change has its parts. What they say is checked where it is made. */
+const isChange = (c: Change | null) => typeof c === "object" && c !== null && [c.new, c.old].every((row) => row === undefined || (typeof row === "object" && row !== null));
+
 /** Runs a device's writes in order, each once, and says what became of them. */
 async function take(root: Sql, user: Sql, key: object, tables: Synced, device: Device, up: Up, options: SyncTablesOptions): Promise<Answers> {
   await ledger(root, key);
@@ -438,7 +449,7 @@ async function take(root: Sql, user: Sql, key: object, tables: Synced, device: D
   let seq = seen;
   let retry: string | undefined;
   for (const write of up.writes) {
-    if (!Number.isSafeInteger(write?.seq) || write.seq < 1 || !Array.isArray(write.changes)) throw new Refused(400, "A write has a number and its changes");
+    if (!Number.isSafeInteger(write?.seq) || write.seq < 1 || !Array.isArray(write.changes) || !write.changes.every(isChange)) throw new Refused(400, "A write has a number and its changes");
     if (write.seq <= seq) continue;
     try {
       await takeOne(user, byId, device, write, options.conflict === "refuse");

@@ -69,8 +69,8 @@ function instant(ms: number): string {
   return dated(new Date(whole).toISOString().replace("Z", `${String(micros - whole * 1000).padStart(3, "0")}Z`));
 }
 
-/** The ranges of instants, whose bounds may be milliseconds, and their multiranges. */
-const OF_INSTANTS = [3908, 3910, 4533, 4534];
+/** The ranges whose bounds are written as instants or as dates are, and their multiranges. */
+const BOUNDS: Record<number, number> = { 3908: TIMESTAMPTZ, 3910: TIMESTAMPTZ, 4533: TIMESTAMPTZ, 4534: TIMESTAMPTZ, 3912: DATE, 4535: DATE };
 
 /** A value of a type as Postgres's text. */
 function textOf(x: any, oid: number): string {
@@ -88,7 +88,7 @@ function textOf(x: any, oid: number): string {
   if (typeof x === "bigint" && oid === TIME) return `${two(x / 3_600_000_000n)}:${two((x / 60_000_000n) % 60n)}:${two((x / 1_000_000n) % 60n)}.${String(x % 1_000_000n).padStart(6, "0")}`;
   if (typeof x === "object" && isInterval(x)) return `${x.months} months ${x.days} days ${x.microseconds} microseconds`;
   if (typeof x === "object" && has(x, "lower", "upper", "lowerInclusive", "upperInclusive")) {
-    const bound = (v: unknown) => (v === null ? "" : quoted(textOf(v, OF_INSTANTS.includes(oid) ? TIMESTAMPTZ : 0)));
+    const bound = (v: unknown) => (v === null ? "" : quoted(textOf(v, BOUNDS[oid] ?? 0)));
     return x.empty ? "empty" : `${x.lowerInclusive ? "[" : "("}${bound(x.lower)},${bound(x.upper)}${x.upperInclusive ? "]" : ")"}`;
   }
   if (typeof x === "object") throw new TypeError(`Cannot write ${JSON.stringify(x)} as a value of type ${oid}`);
@@ -97,5 +97,6 @@ function textOf(x: any, oid: number): string {
 
 export function boundAs(x: unknown): Bound {
   const { oid, value } = Array.isArray(x) ? typedArray(x) : typed(x);
-  return { oid, text: value === null || value === undefined ? null : textOf(value, oid) };
+  if (value === undefined) throw new TypeError("A value whose type is named is not undefined: a NULL is null");
+  return { oid, text: value === null ? null : textOf(value, oid) };
 }

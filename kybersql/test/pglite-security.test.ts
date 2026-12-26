@@ -110,6 +110,13 @@ live("what it cannot serve, it refuses with the reason", async (w) => {
   await assert.rejects(syncTables(request(), { client: as, tables: { lists: as`select id, upper(title) as loud from lists` } }), { code: "42703" });
   await assert.rejects(syncTables(request(), { client: as, tables: { lists: as`select title from lists` } }), /primary key id/);
   assert.equal((await syncTables(new Request("http://x/sync"), { client: as, tables: ["lists"] })).status, 400);
+  // What is no device's request is the sender's fault and not the server's.
+  const headers = { "kybersql-device": crypto.randomUUID(), "kybersql-user": "ada" };
+  assert.equal((await syncTables(new Request("http://x/sync", { headers: { ...headers, "kybersql-user": "%ZZ" } }), { client: as, tables: ["lists"] })).status, 400);
+  for (const change of [null, "x", { table: "public.lists", kind: "insert", key: [], new: null }, { table: "public.lists", kind: "delete", key: [], old: 1 }]) {
+    const body = JSON.stringify({ writes: [{ seq: 1, changes: [change] }] });
+    assert.equal((await syncTables(new Request("http://x/sync", { method: "POST", headers, body }), { client: as, tables: ["lists"] })).status, 400);
+  }
 });
 
 live("a device is served where sql.as() is of the user it names, and turned away where it is not", async (w) => {

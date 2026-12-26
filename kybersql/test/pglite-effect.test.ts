@@ -1,7 +1,7 @@
 // Effect on a device (pglite/effect.ts), awaited and live, held to what the same program does through @effect/sql-pg on a server.
 import assert from "node:assert/strict";
 import { PgClient, PgTypes } from "@effect/sql-pg";
-import { Deferred, Effect, Exit, Fiber, ManagedRuntime, Redacted, Stream } from "effect";
+import { Deferred, Effect, Exit, Fiber, ManagedRuntime, Redacted, Result, Stream } from "effect";
 import { SqlClient, SqlError, type Statement } from "effect/sql";
 import { watch as onServer } from "../src/effect.ts";
 import { layer, type LayerOptions, watch } from "../src/pglite/effect.ts";
@@ -66,7 +66,7 @@ test("a parameter is on a device what @effect/sql-pg binds it as, and one it ref
     [null, "text"], [undefined, "int"], ["7"], ["7", "int"], ['{"k":1}', "jsonb"], ['"x"', "json"], ["null", "jsonb"],
     [["a", 'b "c"', "\\", "NULL", null], "text[]"], [[1, null, 2]], [[1, undefined]], [[true]], [[at]], [[span]], [[1n]], [[], "int[]"], [[1, 1.5]], [[1, "x"]], [[[1, 2]]], [{ a: 1 }], [[{ a: 1 }]],
     [PgTypes.text("hi")], [PgTypes.text(null)], [PgTypes.int2(1)], [PgTypes.uuid("6f2c1c1e-98b1-4e04-aba8-38f5b68f92e8")], [PgTypes.jsonb({ k: [1, "x"] })], [PgTypes.jsonb("x")], [PgTypes.json(null)], [PgTypes.float8(-0)], [PgTypes.numeric("1.50")],
-    [PgTypes.date("2026-01-01")], [PgTypes.date("0000-01-01")], [PgTypes.date("-0043-03-15")], [PgTypes.date("infinity")], [PgTypes.timestamp(1700000000123.5)], [PgTypes.timestamptz(-1.0005)], [PgTypes.time(36_000_123_456n)], [PgTypes.timestamp(at)], [PgTypes.timestamptz(at.getTime())], [PgTypes.timestamptz(-Infinity)], [PgTypes.interval(span)], [PgTypes.bytea(new Uint8Array([1]))],
+    [PgTypes.date("2026-01-01")], [PgTypes.date("0000-01-01")], [PgTypes.date("-0043-03-15")], [PgTypes.date("infinity")], [PgTypes.timestamp(1700000000123.5)], [new Date("0000-06-15T10:00:00Z")], [PgTypes.daterange({ ...range, lower: "0000-01-01", upper: "0001-01-01" })], [Result.getOrThrow(PgTypes.array([[range]], PgTypes.OID.int4multirange))], [PgTypes.jsonb(undefined)], [PgTypes.text(undefined as never)], [PgTypes.timestamptz(-1.0005)], [PgTypes.time(36_000_123_456n)], [PgTypes.timestamp(at)], [PgTypes.timestamptz(at.getTime())], [PgTypes.timestamptz(-Infinity)], [PgTypes.interval(span)], [PgTypes.bytea(new Uint8Array([1]))],
     [PgTypes.int4range(range)], [PgTypes.int4range({ ...range, lower: null })], [PgTypes.tstzrange({ ...range, lower: at, upper: Infinity })], [PgTypes.int4multirange([range, { ...range, lower: 7, upper: 9 }])], [PgTypes.int4multirange([])],
     [[PgTypes.text("a"), "b"]], [[PgTypes.uuid("6f2c1c1e-98b1-4e04-aba8-38f5b68f92e8")]], [[PgTypes.jsonb({ k: 1 })]],
   ];
@@ -91,6 +91,7 @@ test("Effect writes, fails, nests its transactions and batches on a device as on
         yield* sql`update column_types set ${sql.update({ id: 1, ok: true }, ["id"])} where id = 1 returning id, ok`,
         yield* sql`select id from column_types where ${sql.in("id", [1, 2])} order by id`.values,
         yield* sql`update column_types set ok = false where id = 2`.raw.pipe(Effect.map((r: any) => [r.command, r.rowCount, r.rows])),
+        yield* sql`select id from column_types where id = 1`.raw.pipe(Effect.map((r: any) => [r.fields[0].name, r.fields[0].dataTypeId])),
         yield* failed(add(1)),
         yield* failed(nowhere),
         yield* failed(sql`select id / 0 from column_types`),
@@ -146,7 +147,7 @@ test("a statement cannot end the transaction it is in, and its mode is a mode al
   await on.onDevice((sql) =>
     Effect.gen(function* () {
       const add = sql`insert into column_types (id) values (1)`;
-      for (const end of ["ROLLBACK", "COMMIT", "select 1; commit"]) assert.ok(SqlError.isSqlError(yield* Effect.flip(sql.withTransaction(Effect.gen(function* () {
+      for (const end of ["ROLLBACK", "ROLLBACK -- kybersql", "COMMIT", "select 1; commit"]) assert.ok(SqlError.isSqlError(yield* Effect.flip(sql.withTransaction(Effect.gen(function* () {
         yield* Effect.ignore(sql.unsafe(end).unprepared);
         yield* add;
         yield* sql`select * from nowhere`;
@@ -186,6 +187,7 @@ test("a wait for the device ends when its fiber does, and leaves nothing open", 
   const run = (program: (sql: Sql) => Effect.Effect<unknown, unknown, Sql>) => device.runFork(Effect.flatMap(SqlClient.SqlClient, program));
   const started = Date.now();
   const shown: unknown[] = [];
+  await pgliteClient.unsafe("create sequence sent");
   // What becomes of the live query itself, once it is its turn.
   const own = (pgliteClient as unknown as { [connection]: Connection })[connection];
   const watching = own.watch;
@@ -194,7 +196,7 @@ test("a wait for the device ends when its fiber does, and leaves nothing open", 
   await pgliteClient.begin(async (tx) => {
     const waiting = [
       run((sql) => sql.withTransaction(add(1)(sql))),
-      run((sql) => sql.batch([add(2)(sql)])),
+      run((sql) => sql.batch([sql`select nextval('sent')`, add(2)(sql)])),
       run((sql) => Stream.runForEach(watch(sql`select id from column_types`), (rows) => Effect.sync(() => shown.push(rows)))),
     ];
     await sleep(50);
@@ -203,6 +205,7 @@ test("a wait for the device ends when its fiber does, and leaves nothing open", 
   });
   assert.ok(Date.now() - started < 3000);
   assert.deepEqual(await ids(), [3]);
+  assert.deepEqual([...(await pgliteClient`select is_called from sent`)], [{ is_called: false }]);
   await assert.rejects(opening!, { name: "AbortError" });
   assert.deepEqual(shown, []);
   // An open one is undone.
@@ -227,6 +230,26 @@ test("a transaction whose database went with another tab fails as a lost connect
     }));
     assert.deepEqual(await b.runPromise(failed(lost)), { reason: "ConnectionError", code: "CONNECTION_CLOSED", constraint: undefined });
     assert.equal((await b.runPromise(sql.withTransaction(sql`select 1 as n`))).length, 1);
+    await b.dispose();
+  }));
+
+test("a transaction that went with another tab does not commit, though what told of it was caught", (w) =>
+  tabs(w, dir(), async (tab) => {
+    const [leader, two] = [tab(), tab()];
+    const id = await list(leader);
+    await two`select from lists`;
+    const b = ManagedRuntime.make(layer(two));
+    const sql = await b.runPromise(SqlClient.SqlClient);
+    let told = false;
+    const lost = sql.withTransaction(Effect.gen(function* () {
+      yield* sql`insert into todos ${sql.insert({ list_id: id, title: "lost" })}`;
+      yield* sql.afterCommit(Effect.sync(() => void (told = true)));
+      yield* Effect.promise(() => leader.end());
+      yield* Effect.ignore(sql`select 1`);
+    }));
+    assert.deepEqual(await b.runPromise(failed(lost)), { reason: "ConnectionError", code: "CONNECTION_CLOSED", constraint: undefined });
+    assert.equal(told, false);
+    assert.equal((await two`select from todos`).length, 0);
     await b.dispose();
   }));
 
