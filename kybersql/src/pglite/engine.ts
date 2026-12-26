@@ -83,6 +83,8 @@ const DEAF_MS = 5_000;
 const RETRY_MIN_MS = 250;
 const RETRY_MAX_MS = 10_000;
 const WRITES_AT_ONCE = 100;
+/** How long the first query waits for ids beyond the first rows. */
+const FIRST_IDS_MS = 5000;
 const BYTES_AT_ONCE = 1024 * 1024;
 const ROWS_AT_ONCE = 5000;
 /** A device keeps at least this many ids for each column that takes them from a sequence, and asks for up to twice as many. */
@@ -572,6 +574,8 @@ export class Engine {
         }
         await tx.query("select set_config('search_path', $1, false)", [shape.search_path]);
         for (const statement of typesOf(shape)) await tx.exec(statement).catch((e) => Promise.reject(this.#unmakeable(e)));
+        // One that reads a table is made before the table is: a default may need it.
+        await tx.exec("set local check_function_bodies = off");
         const later = await make(shape.made);
         if ((await attempt(...tablesOf(shape))) !== undefined) for (const statement of tablesOf((shape = plainer(shape)))) await tx.exec(statement).catch((e) => Promise.reject(this.#unmakeable(e)));
         await make(later);
@@ -594,7 +598,9 @@ export class Engine {
     }, fresh);
     if (fresh) await this.#know(shape);
     this.#tag = tag;
-    this.#ready.resolve();
+    // A row can be added from the first moment, one whose id is the server's too: they are asked for before anyone may.
+    if (!old && (await this.#wanted())) void Promise.race([this.#push(), wait(FIRST_IDS_MS)]).then(() => this.#ready.resolve());
+    else this.#ready.resolve();
     this.#changed();
   }
 
@@ -750,7 +756,7 @@ export class Engine {
     const marks = [...this.#marks];
     const { rows } = await this.#db.query<{ seq: string; changes: string }>(
       `select seq::text,
-         json_agg(json_build_object('table', tab, 'kind', kind, 'key', key, 'new', coalesce(asked, new), 'old', case when asked is null or old is null then old else (select coalesce(jsonb_object_agg(e.key, e.value), '{}') from jsonb_each(old) e where asked ? e.key) end, 'needs', needs) order by id)::text as changes
+         json_agg(json_build_object('table', tab, 'kind', kind, 'key', key, 'new', case when kind <> 'delete' then coalesce(asked, new) end, 'old', case when asked is null or old is null then old else (select coalesce(jsonb_object_agg(e.key, e.value), '{}') from jsonb_each(old) e where asked ? e.key) end, 'needs', needs) order by id)::text as changes
        from kybersql.changes where seq > $1 and not cascaded group by seq order by kybersql.changes.seq limit $2`,
       [this.#settled, most],
     );

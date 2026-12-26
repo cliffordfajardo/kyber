@@ -72,7 +72,6 @@ live("a user writes the columns named and no other, and what the rest of a new r
   const refused: RefusedWrite[] = [];
   const ada = w.device(ADA, { onRefused: (r) => void refused.push(r) });
   await ada.sync();
-  await until("it has ids", async () => (await ada`select from kybersql.ids`).length > 0);
   w.offline();
   await assert.rejects(async () => await ada`update orders set is_admin = true`, { code: "42501", message: /orders\.is_admin is not a column to write in this browser: .*writable: \["title", "is_admin"\]/ });
   await assert.rejects(async () => await ada`insert into orders (title, is_admin) values ('x', true)`, { code: "42501" });
@@ -93,15 +92,15 @@ live("a user writes the columns named and no other, and what the rest of a new r
   assert.equal(await post({ table, kind: "update", key: { id: "1" }, new: { created_at: "2001-01-01" } }), "42501");
   assert.equal(await post({ table, kind: "update", key: { id: "1" }, new: { id: "900" } }), "42501");
   assert.equal(await post({ table, kind: "delete", key: { id: "1" } }), "42501");
-  assert.equal(await post({ table, kind: "insert", key: {}, new: { title: "forged", is_admin: "true", owner: BOB, created_at: "2001-01-01" } }), undefined);
-  assert.deepEqual((await w.sql`select owner, is_admin, created_at > '2020-01-01' as now from orders where title = 'forged'`).map((r) => ({ ...r })), [{ owner: ADA, is_admin: false, now: true }]);
+  assert.equal(await post({ table, kind: "insert", key: {}, new: { title: "forged", is_admin: "true" } }), "42501");
+  assert.equal(await post({ table, kind: "insert", key: {}, new: { title: "forged", owner: BOB } }), "42501");
+  assert.equal((await w.sql`select from orders where title = 'forged'`).length, 0);
 });
 
 live("a time listed is when it was written offline, and one that is not is when the server heard", async (w) => {
   await shop(w, { orders: { writable: ["title", "created_at"] } });
   const ada = w.device(ADA);
   await ada.sync();
-  await until("it has ids", async () => (await ada`select from kybersql.ids`).length > 0);
   w.offline();
   const [{ at } = { at: "" }] = await ada<{ at: string }[]>`insert into orders (title) values ('offline') returning created_at::text as at`;
   w.online();
@@ -113,15 +112,28 @@ live("an id is the server's to hand out: one made up is refused, and none is giv
   await shop(w, { orders: { writable: ["title"] } });
   const post = forger(w);
   for (const id of ["500000", "-1", "1e3", "x"]) assert.equal(await post({ table, kind: "insert", key: { id }, new: { id, title: "x" } }), "42501");
-  const ask = async () => {
-    const response = await fetch(w.url, { method: "POST", headers: { authorization: ADA, "kybersql-user": ADA, "kybersql-device": crypto.randomUUID() }, body: JSON.stringify({ writes: [], ids: { [table]: { id: 2 } } }) });
-    return ((await response.json()) as any).ids[table]?.id as string[] | undefined;
-  };
-  const [id] = (await ask())!;
-  assert.equal(await post({ table, kind: "insert", key: { id }, new: { id, title: "handed out" } }), undefined);
-  assert.ok((await orders(w.sql)).some((o) => o[0] === Number(id)));
+  // Another user's device was handed some for the rows it adds offline, and its own are of no use to anyone else.
+  const bob = w.device(BOB);
+  await bob.sync();
+  w.offline(BOB);
+  const [{ id } = { id: 0 }] = await bob<{ id: number }[]>`insert into orders (title) values ('from bob') returning id`;
+  assert.equal(await post({ table, kind: "insert", key: { id: String(id) }, new: { id: String(id), title: "x" } }), "42501");
+  w.online(BOB);
+  await bob.sync();
+  assert.equal((await w.sql`select owner from orders where id = ${id}`)[0]!.owner, BOB);
+
+  const device = crypto.randomUUID();
+  const send = async (body: object) => (await (await fetch(w.url, { method: "POST", headers: { authorization: ADA, "kybersql-user": ADA, "kybersql-device": device }, body: JSON.stringify({ writes: [], ...body }) })).json()) as any;
+  const [mine, next] = (await send({ ids: { [table]: { id: 2 } } })).ids[table].id as string[];
+  const insert = (id: string) => ({ table, kind: "insert", key: { id }, new: { id, title: "handed out" } });
+  assert.deepEqual((await send({ writes: [{ seq: 1, changes: [insert(mine!), insert(next!)] }] })).answers, []);
+  // Used up, whatever has become of the row.
+  await w.sql`delete from orders where id = ${mine!}`;
+  assert.equal((await send({ writes: [{ seq: 2, changes: [insert(mine!)] }] })).answers[0].refused.code, "42501");
+  for (let i = 0; i < 12; i++) await send({ ids: { [table]: { id: 1000 } } });
+  assert.equal((await send({ ids: { [table]: { id: 1000 } } })).ids[table], undefined);
   w.tables = ["orders"];
-  assert.equal(await ask(), undefined);
+  assert.deepEqual((await send({ ids: { [table]: { id: 2 } } })).ids, {});
 });
 
 live("a public table is everyone's to read and nobody's to write, and takes no other word", async (w) => {
@@ -188,16 +200,16 @@ live("a cascade and a trigger reach rows a user may not write, on both sides", a
   assert.deepEqual([refused, (await w.sql`select from replies`).length, await orders(w.sql)], [[], 0, [[2, BOB, "bob one"]]]);
 });
 
-live("a user has so many devices that never wrote, and a request so many writes", async (w) => {
+live("a user has so many devices, and a request so many writes, each what it should be", async (w) => {
   await shop(w, ["orders"]);
-  const post = (writes: unknown[]) => fetch(w.url, { method: "POST", headers: { authorization: ADA, "kybersql-user": ADA, "kybersql-device": crypto.randomUUID() }, body: JSON.stringify({ writes }) });
-  await w.sql`delete from kybersql.devices`;
-  await post([{ seq: 1, changes: [] }]);
-  for (let i = 0; i < 13; i++) await Promise.all(Array.from({ length: 10 }, () => post([])));
-  const [{ unused, used } = { unused: 0, used: 0 }] = await w.sql<{ unused: number; used: number }[]>`select count(*) filter (where seq = 0)::int as unused, count(*) filter (where seq > 0)::int as used from kybersql.devices where owner = ${ADA}`;
-  assert.ok(unused <= 110, `${unused} are kept`);
-  assert.equal(used, 1);
-  assert.equal((await post(Array.from({ length: 1001 }, (_, i) => ({ seq: i + 1, changes: [] })))).status, 413);
+  const post = (body: unknown) => fetch(w.url, { method: "POST", headers: { authorization: ADA, "kybersql-user": ADA, "kybersql-device": crypto.randomUUID() }, body: JSON.stringify(body) });
+  await post({ writes: [] });
+  await w.sql`insert into kybersql.devices (id, owner, seq, seen) select gen_random_uuid(), ${ADA}, 1, now() - interval '1 day' from generate_series(1, 1200)`;
+  assert.deepEqual(new Set(await Promise.all(Array.from({ length: 40 }, async () => (await post({ writes: [{ seq: 1, changes: [] }] })).status))), new Set([200]));
+  assert.ok((await w.sql`select from kybersql.devices where owner = ${ADA}`).length <= 1000 + 40);
+  assert.equal((await post({ writes: Array.from({ length: 1001 }, (_, i) => ({ seq: i + 1, changes: [] })) })).status, 413);
+  for (const change of [{ table: { toString: 1 }, kind: "insert", key: {} }, { table, kind: 1, key: {} }]) assert.equal((await post({ writes: [{ seq: 1, changes: [change] }] })).status, 400);
+  for (const n of [{ valueOf: 1 }, "5", -1, 1.5]) assert.equal((await post({ writes: [], ids: { [table]: { id: n } } })).status, 400);
 });
 
 live("a stream ends now and then, so that the route hears again who is asking, and the app sees nothing of it", async (w) => {
@@ -242,4 +254,201 @@ live("an app's own tests can hold what a browser is sent, and that no two users 
   }
   // Not through a route, which is another's request to make.
   await assert.rejects(syncTables(new Request("http://x/sync", { headers: { "kybersql-device": crypto.randomUUID(), "kybersql-user": ADA } }), { client: w.sql, user: ADA, tables: ["orders"] }), { code: "42501" });
+});
+
+live("what a user wrote offline is refused, and never dropped, where the route has since stopped taking it", async (w) => {
+  await shop(w, { orders: { writable: ["title", "risk"] } });
+  const refused: RefusedWrite[] = [];
+  const ada = w.device(ADA, { onRefused: (r) => void refused.push(r) });
+  await ada.sync();
+  w.offline();
+  await ada`insert into orders (title, risk) values ('typed', 8)`;
+  w.tables = { orders: { writable: ["title"] } };
+  w.online();
+  await ada.sync();
+  assert.deepEqual(refused.map((r) => [r.code, r.writes[0]!.values!.risk]), [["42501", 8]]);
+  // And what was the server's to say is still not the user's once the route takes it, nor in the way once it is not sent.
+  w.offline();
+  await ada`insert into orders (title) values ('plain')`;
+  w.tables = { orders: { columns: ["id", "title", "owner"], writable: ["title", "owner"] } };
+  w.online();
+  await ada.sync();
+  assert.equal(refused.length, 1);
+  assert.deepEqual((await orders(w.sql, "owner, title, risk")).at(-1), [ADA, "plain", 3]);
+});
+
+live("a row written out of the ones sent can still be deleted, or taken back, before anything was sent", async (w) => {
+  await shop(w, { orders: { where: w.sql`not is_admin`, writable: ["title", "is_admin"], deletable: true } });
+  await w.sql`insert into orders (owner, title) values (${ADA}, 'ada two')`;
+  const refused: RefusedWrite[] = [];
+  const ada = w.device(ADA, { onRefused: (r) => void refused.push(r) });
+  await ada.sync();
+  w.offline();
+  await ada`update orders set is_admin = true where title = 'ada one'`;
+  await ada`delete from orders where title = 'ada one'`;
+  await ada`update orders set is_admin = true where title = 'ada two'`;
+  await ada`update orders set is_admin = false where title = 'ada two'`;
+  w.online();
+  await ada.sync();
+  assert.deepEqual(refused, []);
+  for (const sql of [ada, w.sql.as({ role: "kyber_test_pglite_user", settings: { "app.user_id": ADA } })] as EitherSql[]) assert.deepEqual(await orders(sql, "title, is_admin"), [["ada two", false]]);
+});
+
+live("a row made and deleted offline is no conflict with itself, where conflicts are refused", async (w) => {
+  await shop(w, { orders: { writable: ["title"], deletable: true } });
+  w.options = { conflict: "refuse" };
+  const refused: RefusedWrite[] = [];
+  const ada = w.device(ADA, { onRefused: (r) => void refused.push(r) });
+  await ada.sync();
+  w.offline();
+  await ada`insert into orders (title) values ('brief')`;
+  await ada`delete from orders where title = 'brief'`;
+  w.online();
+  await ada.sync();
+  assert.deepEqual([refused, (await orders(w.sql)).length], [[], 2]);
+  // A row someone else changed is one still, in a column nobody writes here too.
+  w.offline();
+  await w.sql`update orders set risk = 4 where id = 1`;
+  await ada`delete from orders where id = 1`;
+  w.online();
+  await ada.sync();
+  assert.deepEqual(refused.map((r) => r.code), ["40001"]);
+});
+
+live("defaults of an app's own functions hold on a device, whatever they read and whoever else uses them", async (w) => {
+  await shop(w, {});
+  await w.sql.unsafe(`
+    create table conf (id int primary key, step int not null); insert into conf values (1, 5);
+    create function step() returns int stable language sql as $$ select step from conf where id = 1 $$;
+    create function "makeKey"() returns text volatile language sql as $$ select md5(random()::text) $$;
+    create function how_many() returns bigint stable language plpgsql as $$ begin return (select count(*) from steps); end $$;
+    create table keyed (id text primary key default "makeKey"(), code text default "makeKey"(), title text);
+    create table steps (id uuid primary key default gen_random_uuid(), n int default step(), owner text not null default me(), before bigint, title text);
+    alter table steps alter column before set default how_many();
+    alter table conf enable row level security; alter table keyed enable row level security; alter table steps enable row level security;
+    create policy p on conf using (true); create policy p on keyed using (true); create policy p on steps using (owner = me()); grant all on conf, keyed, steps to kyber_test_pglite_user`).simple();
+  w.tables = { conf: {}, keyed: { writable: ["title"] }, steps: { writable: ["title"] } };
+  w.options = { functions: ["step", "makeKey", "how_many", "me"] };
+  const refused: RefusedWrite[] = [];
+  const ada = w.device(ADA, { onRefused: (r) => void refused.push(r) });
+  await ada.sync();
+  w.offline();
+  await ada`insert into keyed (title) values ('a')`;
+  await ada`insert into steps (title) values ('a'), ('b')`;
+  assert.deepEqual((await ada`select n, owner from steps`).map((r) => ({ ...r })), [{ n: 5, owner: ADA }, { n: 5, owner: ADA }]);
+  const [{ id } = { id: "" }] = await ada<{ id: string }[]>`select id from keyed`;
+  w.online();
+  await ada.sync();
+  assert.deepEqual([refused, (await w.sql`select id from keyed`).map((r) => r.id)], [[], [id]]);
+});
+
+live("a trigger that writes a table nobody else may, one with ids of the server's, does all its work on the device", async (w) => {
+  await shop(w, {});
+  await w.sql.unsafe(`
+    create table history (id bigint generated always as identity primary key, at timestamptz not null default now(), title text);
+    create table notes (id uuid primary key default gen_random_uuid(), title text, tag text not null);
+    create table kinds (id int primary key); insert into kinds values (0), (1);
+    create table marks (kind int default 0 references kinds on delete set default, id int, primary key (kind, id)); insert into marks values (1, 1);
+    create function noted() returns trigger language plpgsql as $$ begin insert into history (title) values (new.title); new.tag := 'noted'; return new; end $$;
+    create trigger noted before insert on notes for each row execute function noted();
+    ${["history", "notes", "kinds", "marks"].map((t) => `alter table ${t} enable row level security; create policy p on ${t} using (true); grant all on ${t} to kyber_test_pglite_user;`).join("\n")}
+    grant usage on all sequences in schema public to kyber_test_pglite_user`).simple();
+  w.tables = { history: {}, notes: { writable: ["title"] }, kinds: { deletable: true }, marks: {} };
+  w.options = { functions: ["noted"] };
+  const refused: RefusedWrite[] = [];
+  const ada = w.device(ADA, { onRefused: (r) => void refused.push(r) });
+  await ada.sync();
+  w.offline();
+  await ada`insert into notes (title) values ('a'), ('b')`;
+  await ada`delete from kinds where id = 1`;
+  const all = async (sql: EitherSql) => [(await sql`select title, at is not null as at from history order by title`).map((r) => [r.title, r.at]), (await sql`select title, tag from notes order by title`).map((r) => [r.title, r.tag]), (await sql`select kind from marks`).map((r) => r.kind)];
+  const expected = [[["a", true], ["b", true]], [["a", "noted"], ["b", "noted"]], [0]];
+  assert.deepEqual(await all(ada), expected);
+  w.online();
+  await ada.sync();
+  assert.deepEqual([refused, await all(w.sql), await all(ada)], [[], expected, expected]);
+  assert.deepEqual((await ada`select id from history order by id`).map((r) => String(r.id)), (await w.sql`select id from history order by id`).map((r) => String(r.id)));
+  // The same with nothing named: the default is still the foreign key's to give.
+  w.options = {};
+  assert.match((await inspectSync({ client: w.as(ADA), tables: ["kinds", "marks"] })).sql.join("\n"), /"kind" integer default 0/);
+});
+
+live("a row referred to by what its default makes up is one the route must let the user name", async (w) => {
+  await shop(w, {});
+  await w.sql.unsafe(`create table parent (id int primary key, title text, code uuid unique not null default gen_random_uuid()); create table child (id int primary key, pid uuid references parent (code));
+    alter table parent enable row level security; alter table child enable row level security; create policy p on parent using (true); create policy p on child using (true); grant all on parent, child to kyber_test_pglite_user`).simple();
+  const ask = (writable: string[]) => inspectSync({ client: w.as(ADA), tables: { parent: { writable }, child: { writable: ["pid"] } } });
+  await assert.rejects(ask(["title"]), { code: "42501", message: /child refers to parent by code, .* list code in parent's writable/ });
+  await ask(["title", "code"]);
+});
+
+live("a key is a user's to give only where a default makes it up, and the rest of one is listed like any column", async (w) => {
+  await shop(w, {});
+  const of = ["memberships", "coded"];
+  await w.sql.unsafe(`create table memberships (org text not null default 'org_1', person text not null default me(), role text not null default 'member', note text, primary key (org, person, role));
+    create function code() returns text volatile language sql as $$ select md5(random()::text) $$;
+    create table coded (id text primary key default code(), title text);
+    ${of.map((t) => `alter table ${t} enable row level security; create policy p on ${t} using (true); grant all on ${t} to kyber_test_pglite_user;`).join("\n")}`).simple();
+  w.tables = { memberships: { writable: ["note"] } };
+  const ada = w.device(ADA);
+  await ada.sync();
+  await assert.rejects(async () => await ada`insert into memberships (role, note) values ('admin', 'x')`, { code: "42501", message: /memberships\.role is not a column to write/ });
+  await ada`insert into memberships (note) values ('plain')`;
+  await ada`update memberships set note = 'edited'`;
+  await ada.sync();
+  const post = forger(w);
+  assert.equal(await post({ table: "public.memberships", kind: "insert", key: {}, new: { role: "admin", note: "x" } }), "42501");
+  assert.deepEqual([...(await w.sql`select * from memberships`)], [{ org: "org_1", person: ADA, role: "member", note: "edited" }]);
+  // One that a device could not make up is the route's mistake.
+  const ask = (coded: object, functions: string[] = []) => inspectSync({ client: w.as(ADA), tables: { coded }, functions });
+  await assert.rejects(ask({ writable: ["title"] }), { code: "42883", message: /name the function it calls in functions, or list id in writable/ });
+  await ask({ writable: ["title"] }, ["code"]);
+  await ask({ writable: ["title", "id"] });
+  await ask({});
+  await w.sql.unsafe("revoke insert on coded from kyber_test_pglite_user; grant insert (title) on coded to kyber_test_pglite_user").simple();
+  await assert.rejects(ask({ writable: ["title"] }, ["code"]), { code: "42501", message: /grant insert \(id\) on coded to kyber_test_pglite_user/ });
+});
+
+live("nothing of a type, a name or a value reaches a browser because a function's text happens to hold its letters", async (w) => {
+  await shop(w, {});
+  await w.sql.unsafe(`create schema staff; create type staff.plan as enum ('free', 'unreleased_2027'); create type hue as enum ('red'); create type staff.shade as enum ('hidden_shade'); create domain staff.code as text check (value ~ '^PRIV_');
+    grant usage on schema staff to kyber_test_pglite_user;
+    create function helper(explanation text) returns text language plpgsql as $$ declare c hue := 'red'; begin /* a shade */ return explanation || ' postal code of a plan' || c::text; end $$;
+    create function inner_secret() returns text stable security definer language sql as $$ select 'sk_live_999' $$;
+    create function wrapped() returns text stable language sql as $$ select inner_secret() $$;
+    create table tokens (id uuid primary key default gen_random_uuid(), token text default wrapped(), title text, kind text generated always as (case when title = 'user' then 'person' else 'thing' end) stored,
+      stamp text unique default (current_user || '-' || gen_random_uuid()::text), hidden int, constraint secret_limit check (hidden < 5), constraint short_title check (length(title) < 9));
+    alter table tokens enable row level security; create policy p on tokens using (true); grant all on tokens to kyber_test_pglite_user`).simple();
+  w.tables = { tokens: { columns: ["id", "token", "title", "kind", "stamp"], writable: ["title"] } };
+  w.options = { functions: ["helper"] };
+  const all = (await inspectSync({ client: w.as(ADA), tables: w.tables, functions: ["helper"] })).sql.join("\n");
+  for (const word of ["unreleased_2027", "hidden_shade", "PRIV_", "sk_live_999"]) assert.ok(!all.includes(word), `${word} is not sent`);
+  assert.ok(all.includes(`"hue" as enum ('red')`) && all.includes("'person'"));
+  const refused: RefusedWrite[] = [];
+  const ada = w.device(ADA, { onRefused: (r) => void refused.push(r) });
+  await ada.sync();
+  await ada`insert into tokens (title) values ('a')`;
+  await ada`insert into tokens (title) values ('user')`;
+  assert.equal((await ada`select kind from tokens where title = 'user'`)[0]!.kind, "person");
+  await ada.sync();
+  assert.equal(refused.length, 0);
+  // What a refusal names is what the user is sent.
+  await w.sql`alter table tokens alter column hidden set default 7`;
+  await ada`insert into tokens (title) values ('b')`;
+  await ada.sync();
+  assert.deepEqual([refused.map((r) => r.code), JSON.stringify(refused).includes("secret")], [["23514"], false]);
+});
+
+live("a where calls the table by its name, and one that only says the word user names none", async (w) => {
+  await shop(w, {});
+  await w.sql.unsafe(`create table rooms (id int primary key, owner text); create table chats (id int primary key, room int, title text); insert into rooms values (1, '${ADA}'), (2, '${BOB}'); insert into chats values (1, 1, 'a'), (2, 2, 'b')`).simple();
+  const chats = { where: w.sql`exists (select from rooms where rooms.id = chats.room and rooms.owner = ${ADA})`, writable: ["title"] };
+  w.plain = true;
+  w.tables = { chats };
+  const ada = w.device(ADA);
+  await ada.sync();
+  await ada`update chats set title = 'mine'`;
+  await ada.sync();
+  assert.deepEqual((await w.sql`select title from chats order by id`).map((r) => r.title), ["mine", "b"]);
+  for (const where of [w.sql`title <> 'user'`, w.sql`title <> 'x' -- current_user`]) await assert.rejects(inspectSync({ client: w.sql, tables: { chats: { where } } }), /names no user/);
 });

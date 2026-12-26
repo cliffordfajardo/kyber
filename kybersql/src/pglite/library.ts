@@ -5,9 +5,16 @@
 import type { Sql } from "../compat.ts";
 import type { Made } from "./wire.ts";
 
+const STRINGS = String.raw`\be'(?:[^'\\]|''|\\[^])*'|'(?:[^']|'')*'|(\$(?:[a-z_]\w*)?\$)[^]*?\1|--.*|/\*[^]*?\*/`;
+/** SQL without what its strings and comments say. */
+const bare = (sql: string) => sql.replace(new RegExp(STRINGS, "gi"), " ");
+const SESSION = /(?<!\.)\buser\b|\b(current_setting|current_user|session_user|current_role|current_catalog|current_database|current_schema|inet_client_addr|pg_backend_pid|txid_current|pg_current_xact_id)\b/i;
+/** Whether SQL reads the session, which on a device is nobody's. A string that says so, or a column of the name, does not. */
+export const readsSession = (sql: string) => SESSION.test(bare(sql).replace(/"(?:[^"]|"")*"/g, " "));
+
 const LIBRARY = `with app as (select oid, nspname from pg_namespace where nspname !~ '^pg_' and nspname not in ('information_schema', 'kyber', 'kybersql'))
 select json_build_object(
-  'functions', (select coalesce(json_agg(json_build_object('oid', p.oid::text, 'name', w.name, 'schema', n.nspname, 'trigger', p.prorettype is not distinct from 'trigger'::regtype,
+  'functions', (select coalesce(json_agg(json_build_object('oid', p.oid::text, 'name', w.name, 'word', p.proname, 'schema', n.nspname, 'trigger', p.prorettype is not distinct from 'trigger'::regtype,
       'language', l.lanname, 'kind', p.prokind, 'definer', p.prosecdef, 'runs', has_function_privilege(p.oid, 'execute'),
       'extension', exists (select from pg_depend d where d.classid = 'pg_proc'::regclass and d.objid = p.oid and d.deptype = 'e'),
       'drop', format('routine if exists %I.%I(%s)', n.nspname, p.proname, pg_get_function_identity_arguments(p.oid)),
@@ -25,9 +32,9 @@ select json_build_object(
       -- One a column can be of here: every value the server has passes it.
       'whole', not t.typnotnull and not exists (select from pg_constraint k where k.contypid = t.oid and not k.convalidated),
       'calls', (select coalesce(json_agg(d.refobjid::text), '[]') from pg_constraint k join pg_depend d on d.classid = 'pg_constraint'::regclass and d.objid = k.oid and d.refclassid = 'pg_proc'::regclass where k.contypid = t.oid)) order by t.oid), '[]')
-    from pg_type t join app n on n.oid = t.typnamespace where t.typtype = 'd' and not exists (select from pg_depend d where d.classid = 'pg_type'::regclass and d.objid = t.oid and d.deptype = 'e')),
+    from pg_type t join app n on n.oid = t.typnamespace where t.typtype = 'd' and has_schema_privilege(n.oid, 'usage') and has_type_privilege(t.oid, 'usage') and not exists (select from pg_depend d where d.classid = 'pg_type'::regclass and d.objid = t.oid and d.deptype = 'e')),
   'enums', (select coalesce(json_agg(json_build_object('schema', n.nspname, 'name', t.typname, 'labels', (select coalesce(json_agg(e.enumlabel order by e.enumsortorder), '[]') from pg_enum e where e.enumtypid = t.oid)) order by t.oid), '[]')
-    from pg_type t join app n on n.oid = t.typnamespace where t.typtype = 'e' and not exists (select from pg_depend d where d.classid = 'pg_type'::regclass and d.objid = t.oid and d.deptype = 'e')),
+    from pg_type t join app n on n.oid = t.typnamespace where t.typtype = 'e' and has_schema_privilege(n.oid, 'usage') and has_type_privilege(t.oid, 'usage') and not exists (select from pg_depend d where d.classid = 'pg_type'::regclass and d.objid = t.oid and d.deptype = 'e')),
   'triggers', (select coalesce(json_agg(json_build_object('table', t.tgrelid::text, 'function', t.tgfoid::text, 'sql', pg_get_triggerdef(t.oid), 'fills', t.tgtype & 7 = 7,
       -- Not a constraint's, nor TRUNCATE's alone.
       'plain', t.tgconstraint = 0 and t.tgtype & 28 <> 0,
@@ -37,7 +44,7 @@ select json_build_object(
 )::text`;
 
 interface Library {
-  functions: { oid: string; name: string; schema: string; trigger: boolean; language: string; kind: string; definer: boolean; runs: boolean; extension: boolean; drop: string; sql: string | null; body: string }[];
+  functions: { oid: string; name: string; word: string; schema: string; trigger: boolean; language: string; kind: string; definer: boolean; runs: boolean; extension: boolean; drop: string; sql: string | null; body: string }[];
   views: { oid: string; name: string; schema: string; options: string | null; sql: string; reads: { oid: string; name: string; column: string | null }[]; calls: { oid: string; name: string }[] }[];
   domains: { name: string; word: string; schema: string; sql: string; whole: boolean; calls: string[] }[];
   enums: { schema: string; name: string; labels: string[] }[];
@@ -48,6 +55,8 @@ interface Library {
 export interface Carried {
   /** The functions a device has, by oid. */
   readonly functions: ReadonlySet<string>;
+  /** Those of them that read the session, themselves or by another they name. */
+  readonly session: ReadonlySet<string>;
   /** The domains a column can be of there. */
   readonly domains: ReadonlySet<string>;
   readonly made: Made[];
@@ -61,8 +70,10 @@ export function refuse(code: string, message: string): Error {
   return Object.assign(new Error(`syncTables(): ${message}`), { code });
 }
 
-/** Whether SQL has the word in it. */
-const mentions = (sql: string, word: string) => sql.toLowerCase().includes(word.toLowerCase());
+/** Whether SQL has the name in it. */
+const mentions = (sql: string, word: string) => new RegExp(`(?<!\\w)${word.replace(/\W/g, "\\$&")}(?!\\w)`, "i").test(sql);
+/** A function's SQL with its body's own strings and comments gone, and not its body as one of them. */
+const code = (f: { sql: string | null; body: string }) => (f.body ? `${bare(f.sql!.replace(f.body, () => ""))}\n${bare(f.body)}` : bare(f.sql!));
 
 /** Reads what the route names. `columns` is what a device has of each table, by its oid, and `domains` what those columns are of. */
 export async function carried(user: Sql, columns: ReadonlyMap<string, ReadonlySet<string>>, functions: readonly string[], views: readonly string[], domains: ReadonlySet<string>): Promise<Carried> {
@@ -90,13 +101,20 @@ export async function carried(user: Sql, columns: ReadonlyMap<string, ReadonlySe
     for (const c of v.calls) if (!named.has(c.oid)) throw refuse("42883", `the view ${v.name} calls ${c.name}, which is not among the functions`);
   }
 
+  const session = new Set<Library["functions"][number]>();
+  for (let n = -1; n !== session.size; ) {
+    n = session.size;
+    for (const f of library.functions) if (readsSession(code(f)) || [...session].some((s) => mentions(code(f), s.word))) session.add(f);
+  }
+
   const works = library.triggers.filter((t) => t.plain && t.calls.every((c) => named.has(c)) && t.uses.every((c) => columns.get(t.table)!.has(c)));
   const fired = new Set(works.map((t) => t.function));
   const sent = library.functions.filter((f) => !f.trigger || fired.has(f.oid));
-  const bodies = sent.map((f) => f.sql!).join("\n");
+  const bodies = sent.map(code).join("\n");
   const kept = library.domains.filter((d) => d.calls.every((c) => named.has(c)) && (domains.has(d.name) || mentions(bodies, d.word)));
   return {
     functions: named,
+    session: new Set([...session].map((f) => f.oid)),
     domains: new Set(kept.filter((d) => d.whole).map((d) => d.name)),
     made: [
       ...sent.map((f): Made => ({ schema: f.schema, drop: `drop ${f.drop} cascade`, ...(f.trigger ? { sql: yielding(f.sql!, f.body), or: f.sql! } : { sql: f.sql! }) })),

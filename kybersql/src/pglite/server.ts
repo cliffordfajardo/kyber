@@ -63,6 +63,8 @@ const BEAT_MS = 15_000;
 const BEHIND_BYTES = 1024 * 1024;
 const BODY_BYTES = 16 * 1024 * 1024;
 const IDS_AT_ONCE = 1000;
+/** How many a device may have that it has not used. */
+const IDS_HELD = 10_000;
 const SSE = { "content-type": "text/event-stream", "cache-control": "no-cache, no-transform", "x-accel-buffering": "no" };
 const JSON_TYPE = { "content-type": "application/json", "cache-control": "no-store" };
 
@@ -186,6 +188,7 @@ create table if not exists kybersql.devices (
   owner text not null,
   seq bigint not null default 0,
   answers jsonb not null default '[]',
+  ids jsonb not null default '{}',
   seen timestamptz not null default now()
 );
 create index if not exists devices_owner on kybersql.devices (owner);`;
@@ -217,17 +220,17 @@ function ledger(root: Sql): Promise<void> {
   return made;
 }
 
-/** How many devices a user may have that have never written. One forgotten is new again when it returns, and has lost nothing. */
-const UNUSED = 100;
-const FORGET = `delete from kybersql.devices where seq = 0 and id in (select id from kybersql.devices where owner = $1 and seq = 0 order by seen desc, id offset ${UNUSED})`;
+/** How many devices a user may have. One forgotten is new again when it returns: only a write it sent and never heard of could then be made twice. */
+const DEVICES = 1000;
+const FORGET = `delete from kybersql.devices where id in (select id from kybersql.devices where owner = $1 and id <> $2 order by seen desc, id offset ${DEVICES - 1})`;
 
 /** The last write taken from a device, which is known from here on. */
 async function register(root: Sql, device: Device): Promise<number> {
   const added = await root.unsafe("insert into kybersql.devices (id, owner) values ($1, $2) on conflict (id) do nothing returning 1", [device.id, device.owner]);
-  if (added.length) await root.unsafe(FORGET, [device.owner]);
+  if (added.length) return await root.unsafe(FORGET, [device.owner, device.id]), 0;
   const [row] = (await root.unsafe("select owner, seq::text from kybersql.devices where id = $1", [device.id]).values()) as unknown as string[][];
-  if (row![0] !== device.owner) throw new Refused(403, "This device holds another user's rows");
-  return Number(row![1]);
+  if (row && row[0] !== device.owner) throw new Refused(403, "This device holds another user's rows");
+  return Number(row?.[1] ?? 0);
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -413,16 +416,18 @@ const WHY: Record<string, string> = {
 };
 
 /** What Postgres refused, less its words, which can quote a row the user may not read; a function's own `raise exception` is the app speaking. */
-function refusalOf(e: unknown): Refusal | undefined {
+function refusalOf(e: unknown, tables: ReadonlyMap<string, ServedTable>): Refusal | undefined {
   if (e instanceof Refusing) return e.refusal;
-  const { code, message, table_name, column_name, constraint_name } = e as Record<string, string | undefined>;
+  const { code, message, schema_name, table_name, column_name, constraint_name } = e as Record<string, string | undefined>;
   if (typeof code !== "string" || !/^[0-9A-Z]{5}$/.test(code)) return undefined;
+  // Nor its names, where they are of what this user is not sent.
+  const table = tables.get(`${schema_name}.${table_name}`);
   return {
     code,
     message: code === "P0001" ? message! : (WHY[code] ?? `the server refused it with SQLSTATE ${code}`),
-    ...(table_name && { table: table_name }),
-    ...(column_name && { column: column_name }),
-    ...(constraint_name && { constraint: constraint_name }),
+    ...(table && table_name && { table: table_name }),
+    ...(column_name && table?.types.has(column_name) && { column: column_name }),
+    ...(constraint_name && table && !table.hidden.has(constraint_name) && { constraint: constraint_name }),
   };
 }
 
@@ -438,9 +443,9 @@ const isObject = (x: unknown): x is Record<string, unknown> => typeof x === "obj
 const isRow = (x: unknown) => isObject(x) && Object.values(x).every((v) => v === null || typeof v === "string");
 const isCount = (x: unknown) => Number.isSafeInteger(x) && (x as number) > 0;
 /** Whether a request's parts are what they should be, before any is acted on. What they say is checked where each is made. */
-const isChange = (c: unknown) => isObject(c) && isRow(c.key) && [c.new, c.old].every((row) => row === undefined || isRow(row)) && (c.needs === undefined || isCount(c.needs));
+const isChange = (c: unknown) => isObject(c) && typeof c.table === "string" && typeof c.kind === "string" && isRow(c.key) && [c.new, c.old].every((row) => row === undefined || isRow(row)) && (c.needs === undefined || isCount(c.needs));
 const isWrite = (w: unknown) => isObject(w) && isCount(w.seq) && Array.isArray(w.changes) && w.changes.every(isChange);
-const isUp = (up: unknown): up is Up => isObject(up) && Array.isArray(up.writes) && up.writes.every(isWrite) && (up.ids === undefined || (isObject(up.ids) && Object.values(up.ids).every(isObject)));
+const isUp = (up: unknown): up is Up => isObject(up) && Array.isArray(up.writes) && up.writes.every(isWrite) && (up.ids === undefined || (isObject(up.ids) && Object.values(up.ids).every((of) => isObject(of) && Object.values(of).every(isCount))));
 
 /** Runs a device's writes in order, each once, and says what became of them. */
 async function take(root: Sql, user: Sql, device: Device, up: Up, options: SyncTablesOptions): Promise<Answers> {
@@ -455,7 +460,7 @@ async function take(root: Sql, user: Sql, device: Device, up: Up, options: SyncT
       await takeOne(user, byId, device, write, options.conflict === "refuse");
     } catch (e) {
       if ((retry = passing(e))) break;
-      const refused = refusalOf(e);
+      const refused = refusalOf(e, byId);
       if (!refused) throw e;
       await root.unsafe(ANSWER, [device.id, write.seq, JSON.stringify([{ seq: write.seq, refused } satisfies Answer])]);
     }
@@ -467,7 +472,7 @@ async function take(root: Sql, user: Sql, device: Device, up: Up, options: SyncT
   // One kept from before can be of a column this user is no longer sent.
   const sent = (c: { table: string; columns: object }) => Object.keys(c.columns).every((n) => byId.get(c.table)?.types.has(n));
   const answers = (JSON.parse(row![1]!) as Answer[]).filter((a) => a.seq >= from).map((a) => (a.conflicts ? { ...a, conflicts: a.conflicts.filter(sent) } : a));
-  return { seq: Number(row![0]), answers, ...(up.ids && { ids: await idsFor(root, byId, up.ids) }), ...(retry && { retry }) };
+  return { seq: Number(row![0]), answers, ...(up.ids && { ids: await idsFor(root, device, byId, up.ids) }), ...(retry && { retry }) };
 }
 
 /** A device sends at most 100 writes at once and nothing more until it has heard, so older answers are heard ones: they are kept for the later writes that need theirs. */
@@ -481,17 +486,27 @@ const ANSWER = `update kybersql.devices set seq = greatest(seq, $2::text::bigint
 const TAKE = `update kybersql.devices set seq = $2::text::bigint, seen = now() where id = $1::text::uuid and seq < $2::text::bigint
   returning $3::text::jsonb <> '[]' and exists (select from jsonb_array_elements(answers) a where a ? 'refused' and $3::text::jsonb ? (a->>'seq'))`;
 
-/** Whether a sequence has given out an id. */
-const GIVEN = `select $2::text::numeric between least(seqstart, last) and greatest(seqstart, last) from (select seqstart, pg_sequence_last_value(seqrelid) as last from pg_sequence where seqrelid = $1::text::regclass) s`;
+/** The ids each device was handed and has not used, by their sequence. */
+const HAND = `update kybersql.devices set ids = ids || jsonb_build_object($2::text, (coalesce((ids->>$2::text)::int8multirange, '{}') + (select range_agg(int8range(v, v, '[]')) from unnest($3::text::int8[]) v))::text) where id = $1::text::uuid`;
+const HELD = `select coalesce(sum(upper(r) - lower(r)), 0)::text from kybersql.devices, unnest((ids->>$2::text)::int8multirange) r where id = $1::text::uuid`;
+const USE = `update kybersql.devices set ids = ids || jsonb_build_object($2::text, ((ids->>$2::text)::int8multirange - used)::text) from (select range_agg(int8range(v, v, '[]')) as used from unnest($3::text::int8[]) v) u
+  where id = $1::text::uuid and (ids->>$2::text)::int8multirange @> used returning 1`;
 
-/** An id of a sequence's is the user's to give a row only once it was handed out: one made up would be another's before long. */
-async function handedOut(tx: TransactionSql, table: ServedTable, next: Record<string, Text>): Promise<void> {
-  for (const [column, sequence] of table.sequences) {
-    const id = next[column];
-    if (table.writable.includes(column) || typeof id !== "string") continue;
-    const [row] = /^-?\d{1,20}$/.test(id) ? ((await tx.unsafe(GIVEN, [sequence, id]).values()) as unknown as (boolean | null)[][]) : [];
-    if (!row?.[0]) throw new Refusing("42501", "the server gave no such id", table.id, column);
+/** Uses up the ids of the rows a write adds. Only this device's own: one made up, or handed to another, would be the row of someone who is yet to come. */
+async function use(tx: TransactionSql, device: Device, tables: ReadonlyMap<string, ServedTable>, changes: Change[]): Promise<void> {
+  const used = new Map<string, { table: ServedTable; column: string; ids: string[] }>();
+  for (const { kind, table: name, new: next = {} } of changes) {
+    const table = kind === "insert" ? tables.get(name) : undefined;
+    for (const [column, sequence] of table?.sequences ?? []) {
+      const id = next[column];
+      if (table!.writable.includes(column) || typeof id !== "string") continue;
+      const of = used.get(sequence) ?? { table: table!, column, ids: [] };
+      used.set(sequence, of);
+      of.ids.push(id);
+    }
   }
+  for (const [sequence, { table, column, ids }] of used)
+    if (!ids.every((id) => /^-?\d{1,18}$/.test(id)) || !(await tx.unsafe(USE, [device.id, sequence, `{${ids}}`])).length) throw new Refusing("42501", "the server gave this device no such id", table.id, column);
 }
 
 async function takeOne(user: Sql, tables: ReadonlyMap<string, ServedTable>, device: Device, write: Write, strict: boolean): Promise<void> {
@@ -503,12 +518,12 @@ async function takeOne(user: Sql, tables: ReadonlyMap<string, ServedTable>, devi
     // Sent again while the first was still running: that one has it.
     if (!moved) return;
     if (moved[0]) throw new Refusing("02000", "it changes a row whose own write was refused");
-    for (const { kind, table, new: next = {} } of write.changes) if (kind === "insert" && tables.has(table)) await handedOut(tx, tables.get(table)!, next);
+    await use(tx, device, tables, write.changes);
     await tx.unsafe("select set_config('role', $1, true)", [role]);
     const conflicts: NonNullable<Answer["conflicts"]> = [];
     for (const change of write.changes) {
-      const table = tables.get(change?.table);
-      if (!table) throw new Refusing("42P01", "that table is not served here", String(change?.table));
+      const table = tables.get(change.table);
+      if (!table) throw new Refusing("42P01", "that table is not served here", change.table);
       const over = await apply(tx, table, change, strict);
       if (over) conflicts.push({ table: table.id, key: change.key, columns: over });
     }
@@ -527,30 +542,29 @@ async function apply(tx: TransactionSql, table: ServedTable, { kind, key, new: n
     params.push(value ?? null);
     return `$${params.length}::text::${table.types.get(column)}`;
   };
-  /** The columns named that this user may write. Of a new row, what the rest hold is the server's to say, and of one that is there, not to be asked. */
-  const writable = (names: string[]) =>
-    names.filter((n) => {
+  /** The columns named, where this user may write each. A new row's key is theirs to give too where a default makes it up, and an id once handed out. */
+  const writable = (names: string[]) => {
+    for (const n of names) {
       const column = table.columns.find((c) => c.name === n);
       if (!column) throw new Refusing("42703", "that column is not served here", table.id, n);
       if (column.generated !== undefined) throw new Refusing("428C9", "that column is generated", table.id, n);
-      if (table.writable.includes(n)) return true;
-      if (kind !== "insert") throw new Refusing("42501", "that column is not one to write", table.id, n);
-      return table.key.includes(n) || table.sequences.has(n);
-    });
+      if (!table.writable.includes(n) && !(kind === "insert" && (table.made.has(n) || table.sequences.has(n)))) throw new Refusing("42501", "that column is not one to write", table.id, n);
+    }
+    return names;
+  };
   const run = async (text: string) => {
     const rows = (await tx.unsafe(text, params as never[]).values()) as unknown as Text[][];
     params.length = 0;
     return rows;
   };
 
-  /** That the app's own condition holds for the row, where there is one. */
+  /** That the app's own condition holds for the row, where nothing but it says whose the row is. */
   const mine = () => {
-    if (!table.where) return "true";
-    const text = renumbered(table.where.text, params.length);
-    params.push(...(table.where.params as Text[]));
+    if (!table.guard) return "true";
+    const text = renumbered(table.guard.text, params.length);
+    params.push(...(table.guard.params as Text[]));
     return text;
   };
-  const left = () => (table.holds ? mine() : "true");
   /** Of a row as it was left, by the write and what the server's triggers made of it. */
   const stays = ([row]: unknown[][]) => {
     if (row && row[0] !== true) throw new Refusing("42501", WHY["42501"]!, table.id);
@@ -562,30 +576,29 @@ async function apply(tx: TransactionSql, table: ServedTable, { kind, key, new: n
     const values = names.map((n) => typed(next[n], n));
     const row = names.length ? `(${names.map(quote).join(", ")}) overriding system value values (${values.join(", ")})` : "default values";
     // A role can write what it may not read, of which nothing is returned to it.
-    stays(await run(`insert into ${table.sql} as t ${row}${table.holds ? ` returning ${mine()}` : ""}`));
+    stays(await run(`insert into ${table.sql} as ${table.ref} ${row}${table.guard ? ` returning ${mine()}` : ""}`));
     return undefined;
   }
   if (kind !== "update" && kind !== "delete") throw new Refusing("42703", "that is no change to a row of this table", table.id);
   if (Object.keys(key).length !== table.key.length || !table.key.every((k) => typeof key[k] === "string")) throw new Refusing("42703", "that is not the table's key", table.id);
   // Another user's row is one that is not there.
-  const where = () => `${table.key.map((k) => `t.${quote(k)} = ${typed(key[k], k)}`).join(" and ")}${table.where ? ` and ${mine()}` : ""}`;
+  const where = () => `${table.key.map((k) => `${table.ref}.${quote(k)} = ${typed(key[k], k)}`).join(" and ")}${table.guard ? ` and ${mine()}` : ""}`;
   // As jsonb, which every type has and whose equality is of values: 1.0 is 1.00.
-  const moved = (n: string) => `to_jsonb(t.${quote(n)}) is distinct from to_jsonb(${typed(old[n], n)})`;
+  const moved = (n: string) => `to_jsonb(${table.ref}.${quote(n)}) is distinct from to_jsonb(${typed(old[n], n)})`;
 
   const names = kind === "update" ? writable(Object.keys(next)) : [];
   if (kind === "update" && !names.length) {
     // It set nothing to another value, and a trigger of the app's still did something of it: this one is to run as well.
-    const [any] = await run(`select a.attname from pg_attribute a where a.attrelid = '${table.sql.replaceAll("'", "''")}'::regclass and a.attnum > 0 and not a.attisdropped and a.attgenerated = '' and a.attidentity <> 'a'
-      and has_column_privilege(a.attrelid, a.attnum, 'update') order by a.attnum limit 1`);
-    if (any) stays(await run(`update ${table.sql} t set ${quote(any[0]!)} = t.${quote(any[0]!)} where ${where()} returning ${left()}`));
+    const same = quote(table.writable[0]!);
+    stays(await run(`update ${table.sql} ${table.ref} set ${same} = ${table.ref}.${same} where ${where()} returning ${mine()}`));
     return undefined;
   }
   const compared = Object.keys(old).filter((n) => table.columns.some((c) => c.name === n && c.generated === undefined));
   let over: Record<string, Text> | undefined;
   if (compared.length) {
-    const theirs = compared.map((n) => `case when ${moved(n)}${kind === "update" ? ` and to_jsonb(t.${quote(n)}) is distinct from to_jsonb(${typed(next[n], n)})` : ""} then json_build_array(t.${quote(n)}::text)::text end`);
+    const theirs = compared.map((n) => `case when ${moved(n)}${kind === "update" ? ` and to_jsonb(${table.ref}.${quote(n)}) is distinct from to_jsonb(${typed(next[n], n)})` : ""} then json_build_array(${table.ref}.${quote(n)}::text)::text end`);
     // Locked, so that nothing changes between what is reported here and the update.
-    const [row] = await run(`select ${theirs.join(", ")} from ${table.sql} t where ${where()}${kind === "update" ? " for no key update" : ""}`);
+    const [row] = await run(`select ${theirs.join(", ")} from ${table.sql} ${table.ref} where ${where()}${kind === "update" ? " for no key update" : ""}`);
     const found = row && compared.flatMap((n, i) => (row[i] === null ? [] : [[n, (JSON.parse(row[i]!) as [Text])[0]] as const]));
     if (found?.length) over = Object.fromEntries(found);
     if (over && strict) throw new Refusing("40001", "someone else changed it first", table.id, Object.keys(over)[0]);
@@ -593,28 +606,32 @@ async function apply(tx: TransactionSql, table: ServedTable, { kind, key, new: n
   const guard = kind === "delete" && strict ? compared.map((n) => ` and not (${moved(n)})`).join("") : "";
   const written =
     kind === "update"
-      ? await run(`update ${table.sql} t set ${names.map((n) => `${quote(n)} = ${typed(next[n], n)}`).join(", ")} where ${where()} returning ${left()}`)
-      : await run(`delete from ${table.sql} t where ${where()}${guard} returning 1`);
+      ? await run(`update ${table.sql} ${table.ref} set ${names.map((n) => `${quote(n)} = ${typed(next[n], n)}`).join(", ")} where ${where()} returning ${mine()}`)
+      : await run(`delete from ${table.sql} ${table.ref} where ${where()}${guard} returning 1`);
   if (kind === "update") stays(written);
   if (written.length) return over;
   // Nothing written: the row is gone, or a policy keeps it from this user, which Postgres does not say.
-  const [there] = await run(`select 1 from ${table.sql} t where ${where()}`);
+  const [there] = await run(`select 1 from ${table.sql} ${table.ref} where ${where()}`);
   if (there) throw guard ? new Refusing("40001", "someone else changed it first", table.id) : new Refusing("42501", WHY["42501"]!, table.id);
   if (kind === "update") throw new Refusing("02000", "the row is gone", table.id);
   return undefined;
 }
 
 /** Ids from the tables' own sequences, for rows a device is yet to insert. */
-async function idsFor(root: Sql, tables: ReadonlyMap<string, ServedTable>, wanted: NonNullable<Up["ids"]>): Promise<NonNullable<Answers["ids"]>> {
+async function idsFor(root: Sql, device: Device, tables: ReadonlyMap<string, ServedTable>, wanted: NonNullable<Up["ids"]>): Promise<NonNullable<Answers["ids"]>> {
   const out: NonNullable<Answers["ids"]> = {};
   for (const [id, columns] of Object.entries(wanted))
     for (const [column, count] of Object.entries(columns)) {
       const table = tables.get(id);
       const sequence = table?.adds ? table.sequences.get(column) : undefined;
-      const n = Math.min(IDS_AT_ONCE, Math.floor(Number(count)));
-      if (!sequence || !(n > 0)) continue;
+      if (!sequence) continue;
+      const [[held]] = (await root.unsafe(HELD, [device.id, sequence]).values()) as unknown as [[string]];
+      const n = Math.min(IDS_AT_ONCE, count, IDS_HELD - Number(held));
+      if (n <= 0) continue;
       const rows = (await root.unsafe("select nextval($1::text::regclass)::text from generate_series(1, $2::text::int)", [sequence, String(n)]).values()) as unknown as string[][];
-      (out[id] ??= {})[column] = rows.map(([v]) => v!);
+      const ids = rows.map(([v]) => v!);
+      await root.unsafe(HAND, [device.id, sequence, `{${ids}}`]);
+      (out[id] ??= {})[column] = ids;
     }
   return out;
 }

@@ -110,6 +110,8 @@ export class World {
       const user = String(req.headers.authorization ?? "");
       if (!world.url.endsWith(req.url!) || net.state === "down" || net.away.has(user)) return void req.socket.destroy();
       sockets.set(req.socket, user);
+      // One request a socket, so that cutting one user off cuts nobody else's.
+      res.shouldKeepAlive = false;
       if (req.method === "POST" && ++net.posts && net.state === "deaf") {
         res.end = () => (req.socket.destroy(), res);
       }
