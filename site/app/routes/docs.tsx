@@ -7,8 +7,10 @@ import type { Route } from 'darjeeling/route';
 import { siteMeta } from 'darjeeling/site';
 import { Brand } from '@/components/brand';
 import { getMDXComponents } from '@/components/mdx';
+import { StarCount } from '@/components/star-count';
 import { useSectionParam } from '@/components/use-section-param';
 import site from '@/docs.config';
+import { benchLeads, benchShare } from '@/lib/bench-data';
 import { docsPages, ogSlugFor, pageByHref } from '@/lib/docs-pages';
 import { movedAnchorsScript } from '@/lib/moved-anchors';
 
@@ -23,9 +25,12 @@ export async function loader({ request }: Route.LoaderArgs) {
     fetchGitHubStars(site.repo),
   ]);
   const ogSlug = ogSlugFor(def.slug);
+  const share = benchShare(def.href);
+  const ogTitle = share?.title ?? data.title;
   const hash = createHash('sha256')
     .update(ogRenderer)
-    .update(data.title)
+    .update(ogTitle)
+    .update(JSON.stringify(share?.stats ?? []))
     .update(def.breadcrumbs.join('/'))
     .digest('hex')
     .slice(0, 16);
@@ -35,6 +40,7 @@ export async function loader({ request }: Route.LoaderArgs) {
     href: def.href,
     navTitle: def.title,
     breadcrumbs: def.breadcrumbs,
+    ogAlt: share ? `${share.title}: ${benchLeads(share.stats)}` : `Kyber: ${ogTitle}`,
     image: `${site.url}/og/${ogSlug}.png?${hash}`,
     stars,
   };
@@ -44,7 +50,7 @@ export function meta({ loaderData }: Route.MetaArgs<typeof loader>): Route.MetaD
   if (!loaderData) return [];
   const isIntro = loaderData.slug === '';
   const title = isIntro ? `Docs — ${site.name}` : `${loaderData.title} — ${site.name}`;
-  const ogAlt = isIntro ? 'Kyber: Documentation' : `Kyber: ${loaderData.title}`;
+  const ogAlt = isIntro ? 'Kyber: Documentation' : loaderData.ogAlt;
   return siteMeta(
     { ...site, ogAlt },
     {
@@ -65,6 +71,7 @@ export default function Docs({ loaderData }: Route.ComponentProps<typeof loader>
   return (
     <DocsPage
       data={loaderData}
+      stars={<StarCount built={loaderData.stars} />}
       brand={<Brand />}
       pages={docsPages(loaderData.href)}
       pageTitle={loaderData.navTitle}

@@ -36,8 +36,8 @@ Zero and Kyber make opposite choices on where data is replicated and where queri
     <CompareCell lead="Optimistic writes, read-only offline">
       Instant sub-frame local reads from browser memory/IndexedDB, with optimistic mutators built in. While disconnected, synced rows stay readable, but [writes are rejected](https://zero.rocicorp.dev/docs/connection#offline).
     </CompareCell>
-    <CompareCell lead="Offline reads and writes, for up to 100,000 rows">
-      Use [`sse()` or `websocket()` with `useLive()`](/docs/server-sent-events) to stream read-only diffs to the browser. [`kybersql/pglite`](https://github.com/reylosql/kyber/tree/main/kybersql#offline) syncs whole tables to a Postgres in the browser, which reads and writes offline.
+    <CompareCell lead="Optimistic writes via TanStack DB, or offline ones via PGlite">
+      Use [`kyberCollectionOptions()`](/docs/recipes/tanstack-db) for optimistic mutations in TanStack DB. [`kybersql/pglite`](https://github.com/reylosql/kyber/tree/main/kybersql#offline) keeps a user's tables in a Postgres in the browser, which reads and writes offline, for up to 100,000 rows by default.
     </CompareCell>
   </CompareRow>
   <CompareRow label="How is access controlled?">

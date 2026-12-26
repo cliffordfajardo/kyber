@@ -17,6 +17,7 @@ import type { ServeClient } from "../asked.ts";
 import type { Sql, TransactionSql } from "../compat.ts";
 import { type Deadline, type LiveBatch, type LiveQuery, type RowEvent, tap } from "../live.ts";
 import type { NodeResponse } from "../serve.ts";
+import { unref } from "../timers.ts";
 import { quote, renumbered, type Served, served, type ServedTable, type Synced } from "./shape.ts";
 import { createTable, literal } from "./store.ts";
 import { type Answer, type Answers, type Change, DEVICE, type Down, type Refusal, SHAPE, STREAM, type Text, type Up, USER, type Write, WRITES } from "./wire.ts";
@@ -385,9 +386,9 @@ async function stream(root: Sql, user: Sql, device: Device, has: string | undefi
     ready = true;
     send("ack", { seq: (told = first) });
     void tellTaken();
-    beat = setInterval(() => outlet.write(":\n\n"), BEAT_MS).unref();
+    beat = unref(setInterval(() => outlet.write(":\n\n"), BEAT_MS));
     // Not all at once, where all came at once.
-    over = setTimeout(() => (leave(), outlet.end()), STREAM.ms * (0.8 + Math.random() / 5)).unref();
+    over = unref(setTimeout(() => (leave(), outlet.end()), STREAM.ms * (0.8 + Math.random() / 5)));
   } catch (e) {
     leave();
     outlet.end();

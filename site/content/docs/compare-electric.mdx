@@ -44,8 +44,8 @@ Where state lives and where queries execute separates the two designs:
     <CompareCell lead="Yes, through a local client store">
       Synced rows live in a client store such as TanStack DB, with optimistic mutations. Offline reads need a store that persists.
     </CompareCell>
-    <CompareCell lead="Your app owns browser state">
-      [`kybersql/pglite`](https://github.com/reylosql/kyber/tree/main/kybersql#offline) keeps a user's tables in a Postgres in the browser, with offline reads and writes, for up to 100,000 rows by default. Other live queries leave caching and optimistic updates to your client layer.
+    <CompareCell lead="Optimistic writes via TanStack DB, or offline ones via PGlite">
+      Use [`kyberCollectionOptions()`](/docs/recipes/tanstack-db) for optimistic mutations in TanStack DB. [`kybersql/pglite`](https://github.com/reylosql/kyber/tree/main/kybersql#offline) keeps a user's tables in a Postgres in the browser, which reads and writes offline, for up to 100,000 rows by default.
     </CompareCell>
   </CompareRow>
   <CompareRow label="How is access controlled?">
@@ -101,4 +101,4 @@ Kyber enforces access control with Postgres's own roles and RLS policies through
 
 ## Choosing
 
-Pick Electric when you want browser-side local stores (such as TanStack DB), offline reads, optimistic mutations, CDN-collapsed fan-out, or a managed Postgres host that blocks custom extensions. Pick Kyber when you want server-side SQL joins, aggregates, window functions, and native Postgres RLS straight from your database driver without running a separate sync service or auth proxy.
+Pick Electric when you want offline reads in browser storage, partial table shapes loaded on demand, CDN-collapsed fan-out, or a managed Postgres host that blocks custom extensions. Pick Kyber when you want server-side SQL joins, aggregates, window functions, and native Postgres RLS straight from your database driver (streaming into React or [TanStack DB](/docs/recipes/tanstack-db)) without running a separate sync service or auth proxy.

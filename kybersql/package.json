@@ -71,6 +71,10 @@
       "types": "./dist/pglite/server.d.ts",
       "default": "./dist/pglite/server.js"
     },
+    "./tanstack-db": {
+      "types": "./dist/tanstack-db.d.ts",
+      "default": "./dist/tanstack-db.js"
+    },
     "./package.json": "./package.json"
   },
   "types": "./dist/index.d.ts",
@@ -93,6 +97,7 @@
   },
   "peerDependencies": {
     "@electric-sql/pglite": ">=0.6.4 <0.7",
+    "@tanstack/db": ">=1.0.0-rc.1.8 <2",
     "@types/node": ">=18.18.0",
     "drizzle-orm": ">=0.45.2 <0.46 || >=1.0.0-rc.0 <1.0.0",
     "effect": ">=4.2.1 <5",
@@ -101,6 +106,9 @@
   },
   "peerDependenciesMeta": {
     "@electric-sql/pglite": {
+      "optional": true
+    },
+    "@tanstack/db": {
       "optional": true
     },
     "@types/node": {
@@ -123,6 +131,7 @@
     "@effect/sql-pg": "4.2.1",
     "@electric-sql/pglite": "0.6.4",
     "@electric-sql/pglite-pgvector": "0.2.0",
+    "@tanstack/db": "1.0.0-rc.1.10",
     "@types/node": "^26.6.1",
     "@types/react": "^19",
     "@types/react-dom": "^19",
