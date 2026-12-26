@@ -1,7 +1,7 @@
 // A server of a test's own for `syncTables()`: its database, its route, and a network that can be taken away.
 import assert from "node:assert/strict";
 import { mkdtempSync, rmSync } from "node:fs";
-import { createServer, type Server } from "node:http";
+import { createServer, type Server, type ServerResponse } from "node:http";
 import type { AddressInfo, Socket } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -40,6 +40,8 @@ grant kyber_test_pglite_user to current_user;`;
 export interface Net {
   /** `down`: no connection is answered. `deaf`: a POST is done, and its answer lost on the way. */
   state: "up" | "down" | "deaf";
+  /** The users whose open streams have gone quiet without closing, as a network may leave them. A new one works. */
+  mute(user: string): void;
   /** Every POST that arrived. */
   posts: number;
   /** The users who have no network of their own, whatever the others have. */
@@ -79,7 +81,15 @@ export class World {
     if (zone) await admin.query(`alter database ${name} set timezone to '${zone}'`);
     const sql = postgres(url.replace(/\/[^/]*$/, `/${name}`), { onnotice() {} });
     await sql.unsafe(SCHEMA + more).simple();
-    const net: Net = { state: "up", posts: 0, away: new Set() };
+    const streams = new Map<ServerResponse, string>();
+    const net: Net = {
+      state: "up",
+      posts: 0,
+      away: new Set(),
+      mute(user) {
+        for (const [res, of] of streams) if (of === user) (res.write = () => true), streams.delete(res);
+      },
+    };
     let world: World;
     const sockets = new Map<Socket, string>();
     const answering = new Set<Promise<unknown>>();
@@ -91,6 +101,7 @@ export class World {
         res.end = () => (req.socket.destroy(), res);
       }
       if (!user) return void res.writeHead(401).end();
+      if (req.method === "GET") streams.set(res, user), void res.on("close", () => streams.delete(res));
       const answered = syncTables(res, { client: world.as(user), tables: world.tables, onError() {}, ...world.options });
       if (req.method === "POST") answering.add(answered), void answered.finally(() => answering.delete(answered));
     });

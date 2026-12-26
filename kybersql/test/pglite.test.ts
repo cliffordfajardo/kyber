@@ -31,6 +31,48 @@ live("reads and writes go on with no network, and sync by themselves once it is 
   assert.deepEqual((await w.sql`select title, done from todos order by title`).map((t) => [t.title, t.done]), all.map((t) => [t, t === "milk"]));
 });
 
+live("a connection that went quiet without closing is given up: after a write it says nothing of, and once the network is back", async (w) => {
+  const heard = new Set<() => void>();
+  Object.assign(globalThis, { addEventListener: (_: string, f: () => void) => heard.add(f), removeEventListener: (_: string, f: () => void) => heard.delete(f) });
+  try {
+    const ada = w.device("ada");
+    const id = await list(ada);
+    await ada.sync();
+    w.net.mute("ada");
+    await w.sql`insert into todos (list_id, title) values (${id}, 'theirs')`;
+    await ada`insert into todos ${ada({ list_id: id, title: "mine" })}`;
+    await ada.sync();
+    assert.deepEqual(await titles(ada), ["mine", "theirs"]);
+    assert.equal(ada.status.error, undefined);
+
+    w.net.mute("ada");
+    await w.sql`insert into todos (list_id, title) values (${id}, 'later')`;
+    await sleep(200);
+    assert.equal((await titles(ada)).length, 2);
+    for (const online of heard) online();
+    const since = Date.now();
+    await until("it follows again", async () => (await titles(ada)).length === 3);
+    assert.ok(Date.now() - since < 2000);
+  } finally {
+    delete (globalThis as any).addEventListener;
+    delete (globalThis as any).removeEventListener;
+  }
+});
+
+live("a write whose rows are slow to come is waited for on the connection there is", async (w) => {
+  w.options = { throttle: 7000 };
+  const ada = w.device("ada");
+  const id = await list(ada);
+  await ada.sync();
+  let away = 0;
+  const following = w.device("ada", { onStatus: (s) => void (s.status === "connecting" && s.error && away++) });
+  await following.sync();
+  away = 0;
+  await following`insert into todos ${following({ list_id: id, title: "slow" })}`;
+  await following.sync({ timeout: 15_000 });
+  assert.equal(away, 0);
+});
+
 live("a device closed and opened again with no network has its rows and its unsent writes", async (w) => {
   const dataDir = dir();
   const first = w.device("ada", { dataDir });

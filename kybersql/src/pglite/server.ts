@@ -352,6 +352,8 @@ async function stream(root: Sql, user: Sql, key: object, tables: Synced, device:
     receipt = (await root.unsafe("select seq::text as seq from kybersql.devices where id = $1", [device.id]).watch({
       onValue: (rows: { seq: string }[]) => {
         taken = Number(rows[0]?.seq ?? taken);
+        // At once, however long the rows take: a device whose write was taken and that hears nothing knows this connection is gone.
+        if (ready && !done) outlet.write(":\n\n");
         void tellTaken();
       },
       onError: fail,

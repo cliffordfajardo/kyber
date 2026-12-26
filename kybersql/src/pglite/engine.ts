@@ -78,6 +78,8 @@ export interface EngineOptions {
 
 /** The server writes to a quiet connection every 15 seconds: this long without hearing it, the connection is gone. */
 const SILENT_MS = 40_000;
+/** It writes at once when it takes a device's write: this long after its answer without hearing it, the connection is gone too. */
+const DEAF_MS = 5_000;
 const RETRY_MIN_MS = 250;
 const RETRY_MAX_MS = 10_000;
 const WRITES_AT_ONCE = 100;
@@ -123,6 +125,11 @@ export class Engine {
   readonly #open = new Map<string, Open>();
   readonly #stop = new AbortController();
   #wake = deferred<void>();
+  /** The requests in flight. */
+  readonly #requests = new Set<AbortController>();
+  /** When the stream was last heard, and the answered write it has yet to say anything after. */
+  #heard = 0;
+  #owed: { sent: number; answered: number } | undefined;
 
   /** The last write whose changes the stream has shown, the last the server said it has done with, and what waits on both. */
   #acked = 0;
@@ -172,8 +179,9 @@ export class Engine {
     void this.#push();
   }
 
-  /** The network is back: whatever waits to try again, tries now. */
+  /** The network is back: whatever waits to try again, tries now, and what was asked on the old one, which may never say it is gone, is asked again. */
   readonly #online = () => {
+    for (const request of this.#requests) request.abort(new ConnectionError("CONNECTION_CLOSED", "The network came back, and what was asked before is asked again"));
     this.#wake.resolve();
     this.#wake = deferred();
   };
@@ -431,6 +439,14 @@ export class Engine {
     }
   }
 
+  /** What ends a request: its own time, the network's return, or the client's end. */
+  #asking(): AbortController {
+    const over = new AbortController();
+    if (this.#stop.signal.aborted) over.abort();
+    this.#requests.add(over);
+    return over;
+  }
+
   async #request(init: RequestInit): Promise<Response> {
     const { url, user, credentials } = this.#options;
     const response = await fetch(url, {
@@ -450,11 +466,16 @@ export class Engine {
 
   /** One connection, for as long as it lasts. */
   async #listen(live: () => void): Promise<void> {
-    const over = new AbortController();
-    const stop = () => over.abort();
-    this.#stop.signal.addEventListener("abort", stop, { once: true });
-    let heard = Date.now();
-    const silence = setInterval(() => Date.now() - heard > SILENT_MS && stop(), 5000);
+    const over = this.#asking();
+    this.#heard = Date.now();
+    this.#owed = undefined;
+    let reading = true;
+    const silence = setInterval(() => {
+      if (!reading) return;
+      const now = Date.now();
+      const owed = this.#owed && this.#owed.sent > this.#heard && this.#acked < this.#settled;
+      if (now - this.#heard > SILENT_MS || (owed && now - this.#owed!.answered > DEAF_MS)) over.abort(new ConnectionError("CONNECTION_CLOSED", "The server's connection went quiet"));
+    }, 1000);
     try {
       const has = this.#tag !== undefined && this.#shape;
       const response = await this.#request({ headers: { accept: "text/event-stream", ...(has && { [SHAPE]: has.hash, "last-event-id": this.#tag! }) }, signal: over.signal });
@@ -463,9 +484,11 @@ export class Engine {
       let shape: Shape | undefined;
       let rest: string[] = [];
       for (let last = ""; ; ) {
+        reading = true;
         const { value, done } = await reader.read();
+        reading = false;
         if (done || over.signal.aborted) return;
-        heard = Date.now();
+        this.#heard = Date.now();
         // A large result comes in many pieces, joined once the one that ends it is in.
         rest.push(value);
         const ends = value.includes("\n\n") || (last === "\n" && value[0] === "\n");
@@ -497,7 +520,7 @@ export class Engine {
       }
     } finally {
       clearInterval(silence);
-      this.#stop.signal.removeEventListener("abort", stop);
+      this.#requests.delete(over);
       over.abort();
     }
   }
@@ -635,14 +658,21 @@ export class Engine {
     const [writes, ids] = [await this.#unsent(most), await this.#wanted()];
     if (!writes.length && !ids) return false;
     let answers: Answers;
+    const sent = Date.now();
+    const over = this.#asking();
+    // Sent again, it is still made once.
+    const late = setTimeout(() => over.abort(new ConnectionError("CONNECTION_CLOSED", "The server did not answer")), SILENT_MS);
     try {
       const body = JSON.stringify({ writes, ...(ids && { ids }) } satisfies Up);
-      answers = (await (await this.#request({ method: "POST", headers: { "content-type": "application/json" }, body, signal: this.#stop.signal })).json()) as Answers;
+      answers = (await (await this.#request({ method: "POST", headers: { "content-type": "application/json" }, body, signal: over.signal })).json()) as Answers;
     } catch (e) {
       if (!(e instanceof HttpError) || e.status !== 413 || !writes.length) throw e;
       if (writes.length > 1) return this.#send(Math.floor(writes.length / 2));
       // It will be no smaller next time, and would keep every later write behind it.
       answers = { seq: writes[0]!.seq, answers: [{ seq: writes[0]!.seq, refused: { code: "54000", message: "it is larger than the server takes" } }] };
+    } finally {
+      clearTimeout(late);
+      this.#requests.delete(over);
     }
     const byId = new Map(writes.map((w) => [w.seq, w]));
     for (const { seq, refused, conflicts } of answers.answers) {
@@ -666,6 +696,8 @@ export class Engine {
     }
     // Only now: the stream may already have shown these, and lets go of whatever is settled.
     this.#settled = Math.max(this.#settled, answers.seq);
+    // One still owed stays: a device that writes all the time is no less deaf.
+    if (writes.length && !(this.#owed && this.#owed.sent > this.#heard)) this.#owed = { sent, answered: Date.now() };
     for (const [table, columns] of Object.entries(answers.ids ?? {}))
       for (const [column, values] of Object.entries(columns))
         await this.#db.query("insert into kybersql.ids (tab, col, id) select $1, $2, v from jsonb_array_elements_text($3::text::jsonb) v", [table, column, JSON.stringify(values)]);
