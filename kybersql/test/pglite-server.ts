@@ -50,7 +50,9 @@ export interface Net {
 
 export class World {
   readonly sql: Sql;
-  readonly url: string;
+  readonly #base: string;
+  /** Which test this is. Each has a route of its own, so that what the last one's devices left on the way finds nobody here. */
+  #test = 0;
   readonly net: Net;
   tables: any = ["lists", "todos", "counters"];
   options: Partial<SyncTablesOptions> = {};
@@ -70,7 +72,11 @@ export class World {
     this.sql = sql;
     this.#server = server;
     this.net = net;
-    this.url = `http://127.0.0.1:${(server.address() as AddressInfo).port}/sync`;
+    this.#base = `http://127.0.0.1:${(server.address() as AddressInfo).port}/sync`;
+  }
+
+  get url(): string {
+    return `${this.#base}/${this.#test}`;
   }
 
   /** `made` is what `create database` takes after the name, and `zone` the database's TimeZone. */
@@ -95,7 +101,7 @@ export class World {
     const answering = new Set<Promise<unknown>>();
     const server = createServer((req, res) => {
       const user = String(req.headers.authorization ?? "");
-      if (net.state === "down" || net.away.has(user)) return void req.socket.destroy();
+      if (!world.url.endsWith(req.url!) || net.state === "down" || net.away.has(user)) return void req.socket.destroy();
       sockets.set(req.socket, user);
       if (req.method === "POST" && ++net.posts && net.state === "deaf") {
         res.end = () => (req.socket.destroy(), res);
@@ -131,9 +137,10 @@ export class World {
     else this.net.away.delete(user);
   }
 
-  /** Ends every device, and waits for what they had sent, so that none of it arrives in the next test's empty tables. */
+  /** Ends every device, and waits for what is being answered, so that none of it arrives in the next test's empty tables. */
   async leave(): Promise<void> {
     await Promise.all(this.#devices.splice(0).map((d) => d.end()));
+    this.#test++;
     await Promise.allSettled(this.#answering);
   }
 
