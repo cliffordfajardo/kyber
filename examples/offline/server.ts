@@ -20,7 +20,12 @@ async function handle(req: IncomingMessage, res: ServerResponse) {
     if (!users.has(user)) return void res.writeHead(401).end();
     if (unplugged.has(user)) return void req.socket.destroy();
     follow(user, res);
-    return syncTables(res, { client: sql.as({ role: "offline_example_user", settings: { "app.user_id": user } }), user, tables: ["tasks"] });
+    return syncTables(res, {
+      client: sql.as({ role: "offline_example_user", settings: { "app.user_id": user } }),
+      user,
+      tables: { tasks: { writable: ["title", "done", "shared", "embedding", "created_at"], deletable: true } },
+      functions: ["touch"],
+    });
   }
 
   if (path === "/network" && req.method === "POST") return network(req, res);

@@ -220,9 +220,12 @@ live("a live query on the device follows its own writes, others', and what a ref
   await assert.rejects(ada.begin(async (tx) => (tx as any)`select 1`.watch()), /does not start in a transaction/);
 });
 
-live("part of a table, by a query, and as many parameters as it needs", async (w) => {
+live("part of a table: some of its columns, and those of the user's rows that a where names, as one is written out of them", async (w) => {
   const user = w.as("ada");
-  w.tables = { lists: user`select id, title, owner from lists where title <> ${"$1 skipped"}`, todos: user`select id, list_id, title, done from todos where not done and title not like ${"%'$1'%"}` };
+  w.tables = {
+    lists: { columns: ["id", "title", "owner"], where: user`title <> ${"$1 skipped"}` },
+    todos: { columns: ["id", "list_id", "title", "done"], where: user`not done and title not like ${"%'$1'%"}` },
+  };
   const ada = w.device("ada");
   await ada.sync();
   const id = await (async () => (await ada<{ id: string }[]>`insert into lists ${ada({ title: "l" })} returning id`)[0]!.id)();

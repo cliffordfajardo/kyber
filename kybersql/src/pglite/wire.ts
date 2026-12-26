@@ -16,10 +16,8 @@ export interface Shape {
   /** Enums, by their quoted names. */
   enums: { schema: string; name: string; labels: string[] }[];
   tables: TableShape[];
-  /** The app's functions and domains that need no table: made first, since a column's default can use them. */
-  before: Made[];
-  /** Its functions that read or write the tables, and its views. */
-  after: Made[];
+  /** The app's own functions, domains and views, as its route names them. */
+  made: Made[];
   /** What makes its triggers, last. */
   triggers: string[];
   /** Constraints and indexes, each made where the device can and left to the server where it cannot. */
@@ -41,6 +39,9 @@ export interface TableShape {
   columns: ColumnShape[];
   /** The primary key's columns, in its order. */
   key: string[];
+  /** The columns its user may write. None: nobody adds or changes a row here. */
+  writable: string[];
+  deletable: boolean;
 }
 
 export interface ColumnShape {
@@ -56,6 +57,8 @@ export interface ColumnShape {
   notNull: boolean;
   /** SQL the device can run: the server's own, or the value it had for this user. */
   default?: string;
+  /** That default is another value each time. */
+  moves?: true;
   /** Its values come from a sequence, and are handed to the device ahead of time. */
   ids?: true;
   /** The server fills it in where the device leaves it null. */
@@ -139,3 +142,8 @@ export interface Refusal {
 export const DEVICE = "kybersql-device";
 export const USER = "kybersql-user";
 export const SHAPE = "kybersql-shape";
+
+/** How long a stream lasts before the device is to ask again, so that a route hears again who is asking. */
+export const STREAM = { ms: 15 * 60_000 };
+/** How many writes a device may send at once. */
+export const WRITES = 1000;

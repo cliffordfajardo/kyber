@@ -333,7 +333,14 @@ import { syncTables } from "kybersql/pglite/server";
 async function handler(req: Request) {                                // GET streams rows, POST takes writes
   const { userId } = await session(req);
   const client = sql.as({ role: "authenticated", settings: { "app.user_id": userId } });
-  return syncTables(req, { client, user: userId, tables: ["lists", "todos"] });
+  return syncTables(req, {
+    client,
+    user: userId,
+    tables: {
+      labels: {},                                                      // to read
+      todos: { writable: ["list_id", "title", "done"], deletable: true },
+    },
+  });
 }
 export { handler as GET, handler as POST };
 ```
@@ -346,6 +353,8 @@ const sql = postgres("/api/sync", { pglite: { user: userId } });      // returns
 await sql`insert into todos ${sql({ list_id, title })}`;              // on the device, and sent when it can be
 await using todos = await sql`select * from todos order by created_at`.watch({ key: (t) => t.id, onValue: render });
 ```
+
+Until you say more, a table is one to read. `writable` names the columns a user may write, and a write to another fails at once in the browser and again on the server, so a column added next year is not one your users can set.
 
 Options go under `pglite`, which holds what is new for the browser. Outside it a name would mean what it means to postgres.js, where `user` is a database role, so anything else throws.
 
@@ -401,17 +410,19 @@ await Effect.runPromise(program.pipe(Effect.provide(layer(sql))));
 
 `layer(sql, { transformResultNames, transformQueryNames, transformJson })` takes the options `PgClient.layer()` does. An interrupt ends a wait for a transaction, but a write already sent may still be made. JSON goes as `JSON.stringify(value)`, since `sql.json()` is `PgClient`'s alone, and `reserve` fails: the device has one connection.
 
-- **Shared functions:** They can read the tables you sync, with the functions and views that work on the device (below). A count is of the rows the device holds, `current_user` is not the user, and a write the server will refuse succeeds on the device first. The device takes the server's time zone, and sorts text as a language does where the server does. `TransactionSql` is either's transaction, `Fragment` a piece of a query, and `PgliteSql` the browser's whole client, with `sync()`, `status` and `forget()`. `instanceof PostgresError`, from `kybersql/pglite`, holds for both clients' errors. `sse()` does not take a shared function's query yet.
+- **Shared functions:** They can read the tables you sync, with the functions and views you name (below). A count is of the rows the device holds, `current_user` is not the user, and a write the server will refuse succeeds on the device first. The device takes the server's time zone, and sorts text as a language does where the server does. `TransactionSql` is either's transaction, `Fragment` a piece of a query, and `PgliteSql` the browser's whole client, with `sync()`, `status` and `forget()`. `instanceof PostgresError`, from `kybersql/pglite`, holds for both clients' errors. `sse()` does not take a shared function's query yet.
 - **Tables:** The device makes its tables from the server's catalog, so there is no second schema to keep. Each needs a primary key, or a unique one that is never null. Together they are one live query, within its limits (100,000 rows and 8 MB by default).
-- **Whose rows:** Row-level security says it where a table has it. For one that has none, say it in the route: ``tables: { todos: {}, bookmarks: { where: sql`owner = ${userId}` } }``. A `where` works as a policy's `using` does: a device is sent the rows it holds for, may write only those, and may not leave one it does not hold for. Give the table policies later and the route stays as it is: both hold. In an app with no row-level security, `client` can be `sql` itself. An object also takes a query in place of a `where`, for part of a table that has policies: ``{ todos: client`select id, title from todos where not archived` }``.
-- **Your own SQL:** Functions, procedures, views, domains and triggers work on the device as they are, with nothing to list, if the user may use them and they need only synced tables. So a `before update` trigger sets `updated_at` with no network, and the server's own sets it again when the write arrives. What reads another table, reads the session, is `security definer`, sends a notification or builds SQL as text stays on the server, and so do materialized views and the functions of extensions. A trigger there still runs when the write arrives.
+- **Whose rows:** Row-level security says it where a table has it. Say it in the route for one that has none: ``bookmarks: { where: sql`owner = ${userId}`, writable: ["title"] }``. A device is then sent the rows the `where` holds for, may write only those, and may not leave one it does not hold for. A table for everyone to read and nobody to write is `prices: { public: true }`. A table with none of the three is refused, and so is a `client` that goes past a table's policies.
+- **What a user may write:** The columns in `writable`, in the rows they may write, and `deletable: true` for deletes. A new row's key is theirs to give, except one from a sequence, which the server hands out. What the other columns of a new row hold is your defaults' and triggers' to say: with `created_at` not listed, its time is when the server heard, and listed, when it was written offline. In a table with no row-level security, list `owner` or give it a default, so that the `where` holds.
+- **Part of a table:** `columns: ["id", "title"]` sends only those, and no index, check, default or generated column that speaks of the others. On a table with row-level security, a `where` picks which of the user's rows to send, ``where: sql`not archived` ``.
+- **Your own SQL:** Name the functions, procedures and views a browser is to have, `tables: ["todos", "open_todos"], functions: ["touch"]`, and they work there as they are. A trigger runs there where its function is named, so a `before update` trigger sets `updated_at` with no network, and every trigger still runs on the server. A function named is sent whole, comments and all, for any user to read. One that is `security definer` cannot be named, nor can an extension's or a view of a table that is not synced.
 - **Triggers:** The server is sent what a statement asked for, not what the device's triggers made of it, and its own triggers do that work again. What one makes up, a random code say, becomes the server's when the write arrives. Writes arrive a row at a time, so a `for each statement` trigger runs there once for each row: have it recount, not add one.
-- **What a browser can read:** A function that works on the device is sent to it, body and comments and all. Postgres lets everyone run a new function, so take that back for one whose text is not for users: `revoke execute on function price(int) from public`.
 - **Users:** The browser's `pglite.user` names whose rows a device holds. It has to be the `user` that `syncTables()` is given, or the device is turned away: what Ada wrote offline cannot go out as Bob. Take `user` and `client` from the same session, since `client` is who the reads and writes run as.
 - **Writes:** Each transaction on the device is one on the server, run as the user and made once however often it is sent. If the server refuses it, the device undoes it and calls `pglite.onRefused`, keeping it until that handler has heard. Later writes to a row it had made, or whose key it had changed, are refused with it. What a foreign key cascades to is left to the server's own.
 - **Conflicts:** An update sends only the columns it changed. For the same column, the last to arrive wins, and `pglite.onConflict` tells its writer what it replaced. `conflict: "refuse"` in `syncTables()` refuses it instead.
 - **Extensions:** `postgres(url, { pglite: { extensions: { vector } } })`, with `vector` from `@electric-sql/pglite-pgvector`, runs pgvector queries offline.
 - **State:** `sql.status` is `{ status, unsent, error }`. `sql.sync()` waits until earlier writes have reached the server and its commits are here, and `todos.sync()` until the result shows them. Both reject after `timeout` (10 s default), so with no network too. `sql.forget()` deletes everything in the device's database, your own tables there too, for signing out.
+- **Security:** [What is protected, and what is left to you](../docs/offline-security.md), with the two functions that let your tests hold it: `inspectSync()` and `sharedRows()`.
 - **Limits:** `set n = n + 1` sends the resulting number, not the sum. The device has one connection, so use the `sql` that `begin()` gives you inside it. Cursors, `types`, `transform` and Standard Queries are not there yet, nor is Drizzle 1.0. The page needs https or localhost, and a service worker to open offline.
 
 The [offline example](../examples/offline/README.md) runs all of this.

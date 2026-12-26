@@ -42,5 +42,5 @@ test("what an app may import of each is what its docs name", async () => {
   assert.deepEqual(Object.keys(await import("../src/pglite/drizzle.ts")).sort(), ["drizzle"]);
   assert.deepEqual(Object.keys(await import("../src/pglite/effect.ts")).sort(), ["layer", "watch"]);
   assert.deepEqual(Object.keys(await import("../src/pglite/kysely.ts")).sort(), ["dialect"]);
-  assert.deepEqual(Object.keys(await import("../src/pglite/server.ts")).sort(), ["syncTables"]);
+  assert.deepEqual(Object.keys(await import("../src/pglite/server.ts")).sort(), ["inspectSync", "sharedRows", "syncTables"]);
 });

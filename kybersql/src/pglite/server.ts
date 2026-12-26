@@ -1,6 +1,6 @@
 // `kybersql/pglite/server`: the server's half of a Postgres in the browser (`kybersql/pglite`), one function on one route.
 //
-//   const handler = (req: Request) => syncTables(req, { client: sql.as(identity), user: user.id, tables: ["lists", "todos"] });
+//   const handler = (req: Request) => syncTables(req, { client: sql.as(identity), user: user.id, tables: { todos: { writable: ["title", "done"] } } });
 //   export { handler as GET, handler as POST };
 //
 // A GET streams the tables' rows as the user may read them, then every commit's changes. A POST runs
@@ -18,7 +18,8 @@ import type { Sql, TransactionSql } from "../compat.ts";
 import { type Deadline, type LiveBatch, type LiveQuery, type RowEvent, tap } from "../live.ts";
 import type { NodeResponse } from "../serve.ts";
 import { quote, renumbered, type Served, served, type ServedTable, type Synced } from "./shape.ts";
-import { type Answer, type Answers, type Change, DEVICE, type Down, type Refusal, SHAPE, type Text, type Up, USER, type Write } from "./wire.ts";
+import { createTable, literal } from "./store.ts";
+import { type Answer, type Answers, type Change, DEVICE, type Down, type Refusal, SHAPE, STREAM, type Text, type Up, USER, type Write, WRITES } from "./wire.ts";
 
 export type { Synced, SyncedTable } from "./shape.ts";
 
@@ -30,8 +31,16 @@ export interface SyncTablesOptions {
    * that holds another's rows is turned away, so what one user wrote offline never goes out as the next.
    */
   user: string;
-  /** The tables a device holds: `["todos"]`, or, where a table has no row-level security to say whose rows are whose, ``{ todos: {}, bookmarks: { where: sql`owner = ${userId}` } }``. */
+  /**
+   * The tables a device holds, to read: `["todos"]`. What a user may write of one is said with it:
+   * `{ todos: { writable: ["title", "done"], deletable: true } }`. A view on them is named beside them.
+   */
   tables: Synced;
+  /**
+   * The functions of yours a device has too, by name. Triggers whose function is named run there, before the server's do.
+   * What one says is then every user's to read.
+   */
+  functions?: readonly string[];
   /**
    * What becomes of a write to a column that changed since the device read it. `overwrite`, the
    * default: the last to reach the server wins, and the device's `onConflict` hears what it replaced.
@@ -41,7 +50,7 @@ export interface SyncTablesOptions {
   conflict?: "overwrite" | "refuse";
   /** Sends at most one change per this many milliseconds, each the net of every commit since the last. */
   throttle?: number;
-  /** When the stream ends, as for `watch()`: a JWT's `exp` as it is. */
+  /** When the stream ends, as for `watch()`: a JWT's `exp` as it is. A device asks again by itself, every quarter of an hour without it. */
   expiresAt?: Deadline;
   /** Hears why a stream ended after it began, or why a Node request failed. Without it, the process is warned. */
   onError?: (error: unknown) => void;
@@ -134,7 +143,6 @@ function decoded(header: string): string {
 
 /** The answer to a POST, or to a request turned away; nothing for a stream, which has begun. */
 async function handle(asked: Asked, root: Sql, user: Sql, options: SyncTablesOptions, open: () => Outlet): Promise<{ status: number; body: string } | undefined> {
-  const { tables } = options;
   try {
     if (asked.method !== "GET" && asked.method !== "POST") throw new Refused(405, "A device reads with GET and writes with POST");
     const device = { id: asked.header(DEVICE) ?? "", owner: decoded(asked.header(USER) ?? "") };
@@ -144,9 +152,10 @@ async function handle(asked: Asked, root: Sql, user: Sql, options: SyncTablesOpt
     if (asked.method === "POST") {
       const up = await asked.body();
       if (!isUp(up)) throw new Refused(400, "A POST carries a device's writes, each a number and its changes");
-      return { status: 200, body: JSON.stringify(await take(root, user, tables, device, up, options)) };
+      if (up.writes.length > WRITES) throw new Refused(413, `A device sends at most ${WRITES} writes at once`);
+      return { status: 200, body: JSON.stringify(await take(root, user, device, up, options)) };
     }
-    await stream(root, user, tables, device, asked.header(SHAPE), asked.header("last-event-id"), options, open);
+    await stream(root, user, device, asked.header(SHAPE), asked.header("last-event-id"), options, open);
     return undefined;
   } catch (e) {
     if (e instanceof Refused) return { status: e.status, body: JSON.stringify({ message: e.message }) };
@@ -178,7 +187,8 @@ create table if not exists kybersql.devices (
   seq bigint not null default 0,
   answers jsonb not null default '[]',
   seen timestamptz not null default now()
-);`;
+);
+create index if not exists devices_owner on kybersql.devices (owner);`;
 
 /** The clients whose database is known to have the table. */
 const ledgers = new WeakMap<object, Promise<void>>();
@@ -207,9 +217,14 @@ function ledger(root: Sql): Promise<void> {
   return made;
 }
 
+/** How many devices a user may have that have never written. One forgotten is new again when it returns, and has lost nothing. */
+const UNUSED = 100;
+const FORGET = `delete from kybersql.devices where seq = 0 and id in (select id from kybersql.devices where owner = $1 and seq = 0 order by seen desc, id offset ${UNUSED})`;
+
 /** The last write taken from a device, which is known from here on. */
 async function register(root: Sql, device: Device): Promise<number> {
-  await root.unsafe("insert into kybersql.devices (id, owner) values ($1, $2) on conflict (id) do nothing", [device.id, device.owner]);
+  const added = await root.unsafe("insert into kybersql.devices (id, owner) values ($1, $2) on conflict (id) do nothing returning 1", [device.id, device.owner]);
+  if (added.length) await root.unsafe(FORGET, [device.owner]);
   const [row] = (await root.unsafe("select owner, seq::text from kybersql.devices where id = $1", [device.id]).values()) as unknown as string[][];
   if (row![0] !== device.owner) throw new Refused(403, "This device holds another user's rows");
   return Number(row![1]);
@@ -260,21 +275,23 @@ const put = ([table, key, row]: string[]) => `["${table}",${JSON.stringify(key)}
 const gone = ([table, key]: string[]) => `["${table}",${JSON.stringify(key)}]`;
 
 /** Streams the tables to a device until it goes. */
-async function stream(root: Sql, user: Sql, tables: Synced, device: Device, has: string | undefined, have: string | undefined, options: SyncTablesOptions, open: () => Outlet): Promise<void> {
+async function stream(root: Sql, user: Sql, device: Device, has: string | undefined, have: string | undefined, options: SyncTablesOptions, open: () => Outlet): Promise<void> {
   await ledger(root);
-  const [seq, from] = await Promise.all([register(root, device), served(user, tables)]);
+  const [seq, from] = await Promise.all([register(root, device), served(user, options.tables, options.functions)]);
   const shape = await from.shape();
 
   const outlet = open();
   let live: LiveQuery<string[][]> | undefined;
   let receipt: LiveQuery<{ seq: string }[]> | undefined;
   let beat: NodeJS.Timeout | undefined;
+  let over: NodeJS.Timeout | undefined;
   let done = false;
   let size = 0;
   const leave = () => {
     if (done) return;
     done = true;
     clearInterval(beat);
+    clearTimeout(over);
     void live?.close();
     void receipt?.close();
   };
@@ -366,6 +383,8 @@ async function stream(root: Sql, user: Sql, tables: Synced, device: Device, has:
     send("ack", { seq: (told = first) });
     void tellTaken();
     beat = setInterval(() => outlet.write(":\n\n"), BEAT_MS).unref();
+    // Not all at once, where all came at once.
+    over = setTimeout(() => (leave(), outlet.end()), STREAM.ms * (0.8 + Math.random() / 5)).unref();
   } catch (e) {
     leave();
     outlet.end();
@@ -424,9 +443,9 @@ const isWrite = (w: unknown) => isObject(w) && isCount(w.seq) && Array.isArray(w
 const isUp = (up: unknown): up is Up => isObject(up) && Array.isArray(up.writes) && up.writes.every(isWrite) && (up.ids === undefined || (isObject(up.ids) && Object.values(up.ids).every(isObject)));
 
 /** Runs a device's writes in order, each once, and says what became of them. */
-async function take(root: Sql, user: Sql, tables: Synced, device: Device, up: Up, options: SyncTablesOptions): Promise<Answers> {
+async function take(root: Sql, user: Sql, device: Device, up: Up, options: SyncTablesOptions): Promise<Answers> {
   await ledger(root);
-  const [seen, { tables: list }] = await Promise.all([register(root, device), served(user, tables)]);
+  const [seen, { tables: list }] = await Promise.all([register(root, device), served(user, options.tables)]);
   const byId = new Map(list.map((t) => [t.id, t]));
   let seq = seen;
   let retry: string | undefined;
@@ -445,7 +464,9 @@ async function take(root: Sql, user: Sql, tables: Synced, device: Device, up: Up
   const from = up.writes[0]?.seq ?? Number.MAX_SAFE_INTEGER;
   // Read again: where another request took one of these first, its answer is the answer.
   const [row] = (await root.unsafe("select seq::text, answers::text from kybersql.devices where id = $1", [device.id]).values()) as unknown as string[][];
-  const answers = (JSON.parse(row![1]!) as Answer[]).filter((a) => a.seq >= from);
+  // One kept from before can be of a column this user is no longer sent.
+  const sent = (c: { table: string; columns: object }) => Object.keys(c.columns).every((n) => byId.get(c.table)?.types.has(n));
+  const answers = (JSON.parse(row![1]!) as Answer[]).filter((a) => a.seq >= from).map((a) => (a.conflicts ? { ...a, conflicts: a.conflicts.filter(sent) } : a));
   return { seq: Number(row![0]), answers, ...(up.ids && { ids: await idsFor(root, byId, up.ids) }), ...(retry && { retry }) };
 }
 
@@ -460,6 +481,19 @@ const ANSWER = `update kybersql.devices set seq = greatest(seq, $2::text::bigint
 const TAKE = `update kybersql.devices set seq = $2::text::bigint, seen = now() where id = $1::text::uuid and seq < $2::text::bigint
   returning $3::text::jsonb <> '[]' and exists (select from jsonb_array_elements(answers) a where a ? 'refused' and $3::text::jsonb ? (a->>'seq'))`;
 
+/** Whether a sequence has given out an id. */
+const GIVEN = `select $2::text::numeric between least(seqstart, last) and greatest(seqstart, last) from (select seqstart, pg_sequence_last_value(seqrelid) as last from pg_sequence where seqrelid = $1::text::regclass) s`;
+
+/** An id of a sequence's is the user's to give a row only once it was handed out: one made up would be another's before long. */
+async function handedOut(tx: TransactionSql, table: ServedTable, next: Record<string, Text>): Promise<void> {
+  for (const [column, sequence] of table.sequences) {
+    const id = next[column];
+    if (table.writable.includes(column) || typeof id !== "string") continue;
+    const [row] = /^-?\d{1,20}$/.test(id) ? ((await tx.unsafe(GIVEN, [sequence, id]).values()) as unknown as (boolean | null)[][]) : [];
+    if (!row?.[0]) throw new Refusing("42501", "the server gave no such id", table.id, column);
+  }
+}
+
 async function takeOne(user: Sql, tables: ReadonlyMap<string, ServedTable>, device: Device, write: Write, strict: boolean): Promise<void> {
   await user.begin(async (tx) => {
     // The device's row is the client's own, which the user has no rights to: this once as the client, then as the user again.
@@ -469,6 +503,7 @@ async function takeOne(user: Sql, tables: ReadonlyMap<string, ServedTable>, devi
     // Sent again while the first was still running: that one has it.
     if (!moved) return;
     if (moved[0]) throw new Refusing("02000", "it changes a row whose own write was refused");
+    for (const { kind, table, new: next = {} } of write.changes) if (kind === "insert" && tables.has(table)) await handedOut(tx, tables.get(table)!, next);
     await tx.unsafe("select set_config('role', $1, true)", [role]);
     const conflicts: NonNullable<Answer["conflicts"]> = [];
     for (const change of write.changes) {
@@ -492,14 +527,16 @@ async function apply(tx: TransactionSql, table: ServedTable, { kind, key, new: n
     params.push(value ?? null);
     return `$${params.length}::text::${table.types.get(column)}`;
   };
-  const writable = (names: string[]) => {
-    for (const n of names) {
+  /** The columns named that this user may write. Of a new row, what the rest hold is the server's to say, and of one that is there, not to be asked. */
+  const writable = (names: string[]) =>
+    names.filter((n) => {
       const column = table.columns.find((c) => c.name === n);
       if (!column) throw new Refusing("42703", "that column is not served here", table.id, n);
       if (column.generated !== undefined) throw new Refusing("428C9", "that column is generated", table.id, n);
-    }
-    return names;
-  };
+      if (table.writable.includes(n)) return true;
+      if (kind !== "insert") throw new Refusing("42501", "that column is not one to write", table.id, n);
+      return table.key.includes(n) || table.sequences.has(n);
+    });
   const run = async (text: string) => {
     const rows = (await tx.unsafe(text, params as never[]).values()) as unknown as Text[][];
     params.length = 0;
@@ -513,17 +550,19 @@ async function apply(tx: TransactionSql, table: ServedTable, { kind, key, new: n
     params.push(...(table.where.params as Text[]));
     return text;
   };
+  const left = () => (table.holds ? mine() : "true");
   /** Of a row as it was left, by the write and what the server's triggers made of it. */
   const stays = ([row]: unknown[][]) => {
     if (row && row[0] !== true) throw new Refusing("42501", WHY["42501"]!, table.id);
   };
 
+  if (kind === "delete" ? !table.deletable : !table.writable.length) throw new Refusing("42501", kind === "delete" ? "rows of that table are not to be deleted" : "that table is not one to write", table.id);
   if (kind === "insert") {
     const names = writable(Object.keys(next));
     const values = names.map((n) => typed(next[n], n));
     const row = names.length ? `(${names.map(quote).join(", ")}) overriding system value values (${values.join(", ")})` : "default values";
     // A role can write what it may not read, of which nothing is returned to it.
-    stays(await run(`insert into ${table.sql} as t ${row}${table.where ? ` returning ${mine()}` : ""}`));
+    stays(await run(`insert into ${table.sql} as t ${row}${table.holds ? ` returning ${mine()}` : ""}`));
     return undefined;
   }
   if (kind !== "update" && kind !== "delete") throw new Refusing("42703", "that is no change to a row of this table", table.id);
@@ -538,7 +577,7 @@ async function apply(tx: TransactionSql, table: ServedTable, { kind, key, new: n
     // It set nothing to another value, and a trigger of the app's still did something of it: this one is to run as well.
     const [any] = await run(`select a.attname from pg_attribute a where a.attrelid = '${table.sql.replaceAll("'", "''")}'::regclass and a.attnum > 0 and not a.attisdropped and a.attgenerated = '' and a.attidentity <> 'a'
       and has_column_privilege(a.attrelid, a.attnum, 'update') order by a.attnum limit 1`);
-    if (any) stays(await run(`update ${table.sql} t set ${quote(any[0]!)} = t.${quote(any[0]!)} where ${where()} returning ${mine()}`));
+    if (any) stays(await run(`update ${table.sql} t set ${quote(any[0]!)} = t.${quote(any[0]!)} where ${where()} returning ${left()}`));
     return undefined;
   }
   const compared = Object.keys(old).filter((n) => table.columns.some((c) => c.name === n && c.generated === undefined));
@@ -554,7 +593,7 @@ async function apply(tx: TransactionSql, table: ServedTable, { kind, key, new: n
   const guard = kind === "delete" && strict ? compared.map((n) => ` and not (${moved(n)})`).join("") : "";
   const written =
     kind === "update"
-      ? await run(`update ${table.sql} t set ${names.map((n) => `${quote(n)} = ${typed(next[n], n)}`).join(", ")} where ${where()} returning ${mine()}`)
+      ? await run(`update ${table.sql} t set ${names.map((n) => `${quote(n)} = ${typed(next[n], n)}`).join(", ")} where ${where()} returning ${left()}`)
       : await run(`delete from ${table.sql} t where ${where()}${guard} returning 1`);
   if (kind === "update") stays(written);
   if (written.length) return over;
@@ -570,13 +609,48 @@ async function idsFor(root: Sql, tables: ReadonlyMap<string, ServedTable>, wante
   const out: NonNullable<Answers["ids"]> = {};
   for (const [id, columns] of Object.entries(wanted))
     for (const [column, count] of Object.entries(columns)) {
-      const sequence = tables.get(id)?.sequences.get(column);
+      const table = tables.get(id);
+      const sequence = table?.adds ? table.sequences.get(column) : undefined;
       const n = Math.min(IDS_AT_ONCE, Math.floor(Number(count)));
       if (!sequence || !(n > 0)) continue;
       const rows = (await root.unsafe("select nextval($1::text::regclass)::text from generate_series(1, $2::text::int)", [sequence, String(n)]).values()) as unknown as string[][];
       (out[id] ??= {})[column] = rows.map(([v]) => v!);
     }
   return out;
+}
+
+// ---------------------------------------------------------------------------------------------
+// What a route gives away, for its app's own tests.
+
+export interface SyncedSummary {
+  /** Each table, what its user is sent of it and what they may write. */
+  tables: Record<string, { reads: string[]; writes: string[]; deletes: boolean; public: boolean }>;
+  /** All the SQL of the database's own that a browser is sent. */
+  sql: string[];
+}
+type Given = Pick<SyncTablesOptions, "client" | "tables" | "functions">;
+
+/** What `syncTables()` sends a browser and takes from it, given the same options: for a snapshot test, which then says when a migration changes it. */
+export async function inspectSync({ client, tables, functions }: Given): Promise<SyncedSummary> {
+  const from = await served(client as Sql, tables, functions);
+  const shape = await from.shape();
+  return {
+    tables: Object.fromEntries(from.tables.map((t) => [t.id, { reads: t.columns.map((c) => c.name), writes: [...t.writable], deletes: t.deletable, public: t.public }])),
+    sql: [...shape.enums.map((e) => `create type ${quote(e.schema)}.${quote(e.name)} as enum (${e.labels.map(literal).join(", ")})`), ...shape.made.map((m) => m.or ?? m.sql), ...shape.tables.map(createTable), ...shape.also, ...shape.triggers],
+  };
+}
+
+/** The rows two users are both sent, those of public tables aside: for a test that nobody is sent another's. */
+export async function sharedRows(one: Given, other: Given): Promise<{ table: string; key: string }[]> {
+  const rows = async ({ client, tables, functions }: Given) => {
+    const from = await served(client as Sql, tables, functions);
+    const { text, params } = union(from)["~kybersql"];
+    const all = (await (client as Sql).unsafe(text, params as never[]).values()) as unknown as string[][];
+    return all.flatMap(([i, key]) => (from.tables[Number(i)]!.public ? [] : [{ table: from.tables[Number(i)]!.id, key: key! }]));
+  };
+  const [a, b] = await Promise.all([rows(one), rows(other)]);
+  const has = new Set(b.map((r) => `${r.table} ${r.key}`));
+  return a.filter((r) => has.has(`${r.table} ${r.key}`));
 }
 
 // ---------------------------------------------------------------------------------------------

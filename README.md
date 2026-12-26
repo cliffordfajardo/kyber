@@ -271,6 +271,7 @@ Kyber is in preview for Postgres 14–19 (some hosted providers may not allow ar
   - [Kyber and the alternatives](docs/should-i-use-this.md)
   - [Sharing a live query across many subscribers](docs/many-subscribers.md)
   - [Running Kyber in production](docs/production.md)
+  - [Offline security](docs/offline-security.md)
 - **Examples**
   - [Live top-10 leaderboard](examples/leaderboard/README.md)
   - [Multi-user chat with Row-Level Security](examples/rls-chat/README.md)

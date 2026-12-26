@@ -56,6 +56,8 @@ export class World {
   #test = 0;
   readonly net: Net;
   tables: any = ["lists", "todos", "counters"];
+  /** The tables are given as they stand. Without it, one that says nothing of writing is a user's to write, all of it: what most tests are not about. */
+  exact = false;
   options: Partial<SyncTablesOptions> = {};
   /** The tables of a route that says whose rows are whose, made for each request. */
   route: ((user: string) => unknown) | undefined;
@@ -113,11 +115,25 @@ export class World {
       }
       if (!user) return void res.writeHead(401).end();
       if (req.method === "GET") streams.set(res, user), void res.on("close", () => streams.delete(res));
-      const answered = syncTables(res, { client: world.plain ? world.sql : world.as(user), user, tables: (world.route?.(user) as never) ?? world.tables, onError() {}, ...world.options });
+      const answered = world.given(world.route?.(user) ?? world.tables).then((tables) => syncTables(res, { client: world.plain ? world.sql : world.as(user), user, tables: tables as never, onError() {}, ...world.options }));
       if (req.method === "POST") answering.add(answered), void answered.finally(() => answering.delete(answered));
     });
     await new Promise<void>((up) => server.listen(0, "127.0.0.1", up));
     return (world = new World(admin, name, sql, server, net, sockets, answering));
+  }
+
+  /** The tables as the route gives them. */
+  async given(tables: any): Promise<unknown> {
+    if (this.exact) return tables;
+    const all = Array.isArray(tables) ? tables.map((t) => [t, {}] as const) : Object.entries<any>(tables);
+    return Object.fromEntries(
+      await Promise.all(
+        all.map(async ([name, of]) => {
+          const [t] = await this.sql.unsafe("select relkind = 'v' as view, array(select attname::text from pg_attribute where attrelid = c.oid and attnum > 0 and not attisdropped and attgenerated = '' and ($2 or has_column_privilege('kyber_test_pglite_user', attrelid, attnum, 'select'))) as columns from pg_class c where oid = to_regclass($1)", [name, this.plain]);
+          return [name, !t || t.view || of.writable || of.public ? of : { ...of, writable: t.columns.filter((c: string) => !of.columns || of.columns.includes(c)), deletable: true }];
+        }),
+      ),
+    );
   }
 
   as(user: string): Sql {
@@ -184,6 +200,7 @@ export async function worldOf(name: string): Promise<{ world(): World; live(name
         w.options = {};
         w.route = undefined;
         w.plain = false;
+        w.exact = false;
         await w.sql`truncate lists, todos, counters, writes`;
         try {
           await run(w);

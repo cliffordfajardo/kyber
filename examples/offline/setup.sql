@@ -13,7 +13,7 @@ create table tasks (
 );
 create index on tasks using hnsw (embedding vector_l2_ops);
 
--- An ordinary trigger, which runs in the browser too: a task edited with no network has its new time at once.
+-- An ordinary trigger, which runs in the browser too, since server.ts names its function: a task edited with no network has its new time at once.
 create function touch() returns trigger language plpgsql as $$
 begin
   new.updated_at = now();

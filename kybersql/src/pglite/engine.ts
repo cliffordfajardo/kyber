@@ -434,7 +434,7 @@ export class Engine {
       let refused = false;
       try {
         await this.#listen(() => (live = Date.now()));
-        if (!signal.aborted) this.#say({ status: "connecting", error: undefined });
+        // The server ends a stream now and then, for its route to hear again who is asking. Where it is gone, the next says so.
       } catch (e) {
         if (signal.aborted) return;
         // A 4xx is the server's word on this request, a renewed session may change it. A Postgres error is this device's own.
@@ -551,9 +551,10 @@ export class Engine {
             return e;
           }
         };
-        /** The app's own, in whatever order they need each other. One that cannot be made here is the server's alone. */
+        /** Makes the app's own, in whatever order they need each other, and says what cannot be yet. */
         const make = async (all: Made[]) => {
-          for (let left = all, n = -1; left.length && n !== left.length; ) {
+          let left = all;
+          for (let n = -1; left.length && n !== left.length; ) {
             n = left.length;
             const still: Made[] = [];
             for (const made of left) {
@@ -563,16 +564,17 @@ export class Engine {
             }
             left = still;
           }
+          return left;
         };
         if (old) {
-          for (const { drop } of [...old.after, ...old.before]) await attempt(drop);
+          for (const { drop } of [...old.made].reverse()) await attempt(drop);
           for (const statement of dropOf(old)) await tx.exec(statement);
         }
         await tx.query("select set_config('search_path', $1, false)", [shape.search_path]);
         for (const statement of typesOf(shape)) await tx.exec(statement).catch((e) => Promise.reject(this.#unmakeable(e)));
-        await make(shape.before);
+        const later = await make(shape.made);
         if ((await attempt(...tablesOf(shape))) !== undefined) for (const statement of tablesOf((shape = plainer(shape)))) await tx.exec(statement).catch((e) => Promise.reject(this.#unmakeable(e)));
-        await make(shape.after);
+        await make(later);
         for (const statement of [...shape.also, ...shape.triggers]) await attempt(statement);
       }
       const rows = new Map<number, { keys: string[]; rows: Text[][] }>();
@@ -780,8 +782,8 @@ export class Engine {
 
 /** Why something that is on the server may not be here. */
 function absent(code: string, message: string): string {
-  if (code === "42P01" && /^relation .* does not exist$/.test(message)) return " on this device: a table is here once syncTables() names it, and a view once every table it reads is";
-  if (code === "42883" && /^function .* does not exist$/.test(message)) return " on this device: a function of yours is here if your users may run it and it needs only synced tables";
+  if (code === "42P01" && /^relation .* does not exist$/.test(message)) return " on this device: syncTables() names the tables and views a browser has, { tables }";
+  if (code === "42883" && /^function .* does not exist$/.test(message)) return " on this device: syncTables() names the functions of yours a browser has, { functions }";
   return "";
 }
 

@@ -1,10 +1,11 @@
-// The app's own SQL on a device: the functions, views, domains, checks, defaults and triggers a server has work
-// there with no network, with nothing listed, and what a user may not run or see is never sent.
+// The app's own SQL on a device: the functions and views a route names, and the domains, checks, defaults and triggers
+// that need them, work there with no network. What it does not name is never sent.
 //
 // Each test makes its own tables on the server (DDL below), syncs a device, takes its network away, uses what the
 // server has, and then holds the device and the server to the same rows. `sent()` reads what a browser is sent.
 import assert from "node:assert/strict";
 import type { Conflict, RefusedWrite } from "../src/pglite/index.ts";
+import { inspectSync } from "../src/pglite/server.ts";
 import { type EitherSql, until, type World, worldOf } from "./pglite-server.ts";
 
 const { live } = await worldOf("kyber_test_pglite_library");
@@ -78,12 +79,17 @@ const DDL = `
   create policy p on people using (true); create policy p on kids using (true); grant all on people, kids to kyber_test_pglite_user;`;
 
 const made = new WeakSet<World>();
+/** What a browser is given of the shop: its table, the views on it, and the functions those and the tests need. */
+const ITEMS = ["shop.item", "shop.open_items", "shop.few_open_items"];
+const RUNS = ["label", "twice", "four", "short_id", "is_nice", "is_mail", "mood_of", "open_count", "finish", "finish_all"].map((f) => `shop.${f}`);
+const PEOPLE = ["touch", "tidy", "count_kids", "keep_one"];
 /** The world with the tables above in it, empty. */
-async function shop(w: World, tables: string[]): Promise<World> {
+async function shop(w: World, tables: string[], functions: string[] = []): Promise<World> {
   if (!made.has(w)) await w.sql.unsafe(DDL).simple();
   made.add(w);
   await w.sql`truncate shop.item, people, kids`;
   w.tables = tables;
+  w.options = { functions };
   return w;
 }
 /** What a browser is sent before its first rows. */
@@ -98,7 +104,7 @@ async function sent(w: World): Promise<string> {
 const people = async (sql: EitherSql) => (await sql`select name, email, score, kids, created_at::text as made, updated_at::text as touched from people order by name`).map((r) => ({ ...r }) as Record<string, any>);
 
 live("functions, views, domains, checks and defaults of the app's own work with no network", async (w) => {
-  await shop(w, ["shop.item"]);
+  await shop(w, ITEMS, RUNS);
   const refused: RefusedWrite[] = [];
   const ada = w.device("ada", { onRefused: (r) => void refused.push(r) });
   await ada.sync();
@@ -130,33 +136,43 @@ live("functions, views, domains, checks and defaults of the app's own work with 
   assert.equal((await w.sql`select from shop.item where not done`).length, 0);
 });
 
-live("a function or a view of the server's alone is never sent, and a query that needs it says why it is not there", async (w) => {
+live("what is not named is never sent, and a query that needs it says where to name it", async (w) => {
   await shop(w, ["shop.item"]);
-  const text = await sent(w);
-  for (const name of ["shop.label", "short_id", "open_count", "few_open_items", "finish"]) assert.ok(text.includes(name), `${name} is sent`);
-  for (const name of ["revoked_price", "stock", "as_owner", "sk_live", "builds", "hides", "odd_name", "odd_string", "shop.xml", "costs", "unshared_view", "audit", "count_kids", "keep_one"]) assert.ok(!text.includes(name), `${name} is not`);
+  const none = await sent(w);
+  for (const name of [...RUNS, "revoked_price", "stock", "as_owner", "sk_live", "open_items", "audit", "count_kids", "keep_one"]) assert.ok(!none.includes(`${name}(`) && !none.includes(`${name} `), `${name} is not`);
+  w.options = { functions: ["shop.label", "shop.is_nice"] };
+  const some = await sent(w);
+  for (const name of ["shop.label", "shop.is_nice"]) assert.ok(some.includes(name), `${name} is sent`);
+  for (const name of ["short_id", "twice", "is_mail", "mood", "finish", "open_items"]) assert.ok(!some.includes(name), `${name} is not`);
   const ada = w.device("ada");
   await ada.sync();
-  await assert.rejects(async () => await ada`select shop.revoked_price()`, { code: "42883", message: /does not exist on this device: a function of yours is here if/ });
-  await assert.rejects(async () => await ada`select * from shop.stock_view`, { code: "42P01", message: /"shop.stock_view" does not exist on this device: a table is here once syncTables\(\) names it/ });
+  await assert.rejects(async () => await ada`select shop.revoked_price()`, { code: "42883", message: /does not exist on this device: syncTables\(\) names the functions of yours a browser has, \{ functions \}/ });
+  await assert.rejects(async () => await ada`select * from shop.stock_view`, { code: "42P01", message: /"shop.stock_view" does not exist on this device: syncTables\(\) names the tables and views/ });
+  // The check is sent and still holds, and the default only the server can work out is its own to give.
+  await assert.rejects(async () => await ada`insert into shop.item (id, title) values ('k', 'bad')`, { code: "23514" });
+  await ada`insert into shop.item (id, title, qty) values ('k', 'fine', 4)`;
+  assert.equal((await ada`select dbl from shop.item`)[0]!.dbl, null);
+  await ada.sync();
+  assert.equal((await ada`select dbl from shop.item`)[0]!.dbl, 8);
 });
 
-live("a function granted back to the user's role is sent, and to a client with no role only what everyone may run", async (w) => {
+live("a name that a browser cannot have, or may not, is refused with why", async (w) => {
   await shop(w, ["shop.item"]);
-  await w.sql`grant execute on function shop.revoked_price() to kyber_test_pglite_user`;
-  try {
-    assert.ok((await sent(w)).includes("revoked_price"));
-    const { served } = await import("../src/pglite/shape.ts");
-    const shape = await (await served(w.sql, { "shop.item": { where: w.sql`id <> ${"x"}` } })).shape();
-    const all = JSON.stringify(shape);
-    assert.ok(all.includes("shop.label") && !all.includes("revoked_price"), "a superuser's right to run everything is no word that everyone may");
-  } finally {
-    await w.sql`revoke execute on function shop.revoked_price() from kyber_test_pglite_user`;
-  }
+  const ask = (functions: string[], tables: string[] = ["shop.item"]) => inspectSync({ client: w.as("ada"), tables, functions });
+  await assert.rejects(ask(["shop.labl"]), { code: "42883", message: /there is no function shop\.labl/ });
+  await assert.rejects(ask(["shop.as_owner"]), { code: "42501", message: /security definer/ });
+  await assert.rejects(ask(["shop.revoked_price"]), { code: "42501", message: /not one this user may run/ });
+  await assert.rejects(ask(["sum"]), { code: "42883" });
+  await assert.rejects(ask([], ["shop.item", "shop.open_items"]), { code: "42883", message: /calls shop\.label, which is not among the functions/ });
+  await assert.rejects(ask([], ["shop.item", "shop.stock_view"]), { code: "42P01", message: /reads shop\.stock, which is not among the tables/ });
+  await assert.rejects(ask([], ["shop.item", "shop.unshared_view"]), { code: "42501" });
+  await assert.rejects(ask(["shop.label"], ["shop.open_items"]), TypeError);
+  await assert.rejects(ask("shop.label" as never), /functions is a list of names/);
+  await assert.rejects(inspectSync({ client: w.as("ada"), tables: { "shop.item": {}, "shop.open_items": { writable: ["title"] } }, functions: ["shop.label"] }), /is a view/);
 });
 
 live("a function changed on the server is the new one on a device that connects again, and its unsent writes stay", async (w) => {
-  await shop(w, ["shop.item"]);
+  await shop(w, ITEMS, RUNS);
   const ada = w.device("ada");
   await ada.sync();
   w.offline();
@@ -173,7 +189,7 @@ live("a function changed on the server is the new one on a device that connects 
 });
 
 live("a trigger does its work on the device at once, the server's does it again, and both agree", async (w) => {
-  await shop(w, ["people"]);
+  await shop(w, ["people"], PEOPLE);
   const refused: RefusedWrite[] = [];
   const ada = w.device("ada", { onRefused: (r) => void refused.push(r) });
   await ada.sync();
@@ -194,8 +210,8 @@ live("a trigger does its work on the device at once, the server's does it again,
 });
 
 live("two people who edit different columns do not conflict over what a trigger set, even where conflicts are refused", async (w) => {
-  await shop(w, ["people"]);
-  w.options = { conflict: "refuse" };
+  await shop(w, ["people"], PEOPLE);
+  w.options.conflict = "refuse";
   await w.sql`insert into people (name, email) values ('a', 'a')`;
   const heard: (RefusedWrite | Conflict)[] = [];
   const hear = { onRefused: (r: RefusedWrite) => void heard.push(r), onConflict: (c: Conflict) => void heard.push(c) };
@@ -212,7 +228,7 @@ live("two people who edit different columns do not conflict over what a trigger 
 });
 
 live("a trigger that writes another synced table does so on the device, and the server is told of the row and not of that", async (w) => {
-  await shop(w, ["people", "kids"]);
+  await shop(w, ["people", "kids"], PEOPLE);
   const refused: RefusedWrite[] = [];
   const ada = w.device("ada", { onRefused: (r) => void refused.push(r) });
   await ada.sync();
@@ -239,6 +255,7 @@ live("a trigger that writes another synced table does so on the device, and the 
 async function plays(w: World, ddl: string, tables: string[], story: (ada: EitherSql) => Promise<unknown>, order: string, expected: unknown[], codes: string[] = []): Promise<void> {
   await w.sql.unsafe(`${ddl}; ${tables.map((t) => `alter table ${t} enable row level security; create policy p on ${t} using (true); grant all on ${t} to kyber_test_pglite_user`).join("; ")}`).simple();
   w.tables = tables;
+  w.options = { functions: (await w.sql<{ name: string }[]>`select distinct p.proname as name from pg_trigger t join pg_proc p on p.oid = t.tgfoid where t.tgrelid = any(${tables}::regclass[]) and not t.tgisinternal and not p.prosecdef`).map((f) => f.name) };
   const refused: RefusedWrite[] = [];
   const ada = w.device("ada", { onRefused: (r) => void refused.push(r) });
   await ada.sync();
@@ -318,8 +335,9 @@ live("an upsert, a null that was asked for, and an update that only a trigger ma
   );
 });
 
-live("an enum with no labels, in a function nobody asked about, keeps no device from opening", async (w) => {
+live("an enum with no labels keeps no device from opening", async (w) => {
   await w.sql.unsafe("create type someday as enum (); create function none_yet() returns someday language sql as $$ select null::someday $$").simple();
+  w.options = { functions: ["none_yet"] };
   const ada = w.device("ada");
   await ada.sync();
   assert.deepEqual((await ada`select none_yet() as n`)[0]!.n, null);

@@ -104,11 +104,11 @@ live("what it cannot serve, it refuses with the reason", async (w) => {
   await assert.rejects(syncTables(nobody, { client: as, tables: ["lists"] } as never), /takes the user/);
   await assert.rejects(syncTables(request(), { client: w.sql, user: "ada", tables: ["lists"] }), /row-level security, which postgres goes past\. .*client: sql\.as/);
   await assert.rejects(syncTables(request(), as as never), /client: sql\.as/);
-  await assert.rejects(syncTables(request(), { client: as, user: "ada", tables: ["secrets"] }), /nothing says which rows of secrets are this user's/);
+  await assert.rejects(syncTables(request(), { client: as, user: "ada", tables: ["secrets"] }), /nothing says whose the rows of secrets are/);
   await assert.rejects(syncTables(request(), { client: as, user: "ada", tables: ["nowhere"] }), { code: "42P01" });
   await assert.rejects(syncTables(request(), { client: as, user: "ada", tables: [] }), TypeError);
-  await assert.rejects(syncTables(request(), { client: as, user: "ada", tables: { lists: as`select id, upper(title) as loud from lists` } }), { code: "42703" });
-  await assert.rejects(syncTables(request(), { client: as, user: "ada", tables: { lists: as`select title from lists` } }), /key id/);
+  await assert.rejects(syncTables(request(), { client: as, user: "ada", tables: { lists: as`select * from lists` } as never }), /lists takes \{ where, columns, writable, deletable \}/);
+  await assert.rejects(syncTables(request(), { client: as, user: "ada", tables: { lists: { columns: ["title"] } } }), /key id is not among its columns/);
   assert.equal((await syncTables(new Request("http://x/sync"), { client: as, user: "ada", tables: ["lists"] })).status, 400);
   // What is no device's request is the sender's fault and not the server's.
   const headers = { "kybersql-device": crypto.randomUUID(), "kybersql-user": "ada" };
@@ -152,7 +152,7 @@ live("a fetch handler serves it too: a stream for a GET, the answers for a POST"
   await read('event: ack\ndata: {"seq":0}');
   const row = crypto.randomUUID();
   const body = JSON.stringify({ writes: [{ seq: 1, changes: [{ table: "public.lists", kind: "insert", key: { id: row }, new: { id: row, title: "x" } }] }] });
-  const posted = await syncTables(new Request("http://x/sync", { method: "POST", headers, body }), { client: as, user: "ada é", tables: ["lists"] });
+  const posted = await syncTables(new Request("http://x/sync", { method: "POST", headers, body }), { client: as, user: "ada é", tables: { lists: { writable: ["title"] } } });
   assert.deepEqual(await posted.json(), { seq: 1, answers: [] });
   await read('event: ack\ndata: {"seq":1}');
   assert.ok(text.indexOf(`"${row}"`) > 0 && text.indexOf(`"${row}"`) < text.indexOf('{"seq":1}'), "the change comes before the word that it is all here");

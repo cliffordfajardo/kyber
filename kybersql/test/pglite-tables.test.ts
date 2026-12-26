@@ -139,14 +139,14 @@ live("a table that would be everybody's, or whose rows nothing tells apart, is r
   const { sql } = w;
   const as = w.as(ADA);
   const ask = (tables: unknown, client = as) => syncTables(new Request("http://x/sync", { headers: { "kybersql-device": crypto.randomUUID(), "kybersql-user": ADA } }), { client, user: ADA, tables: tables as never });
-  await assert.rejects(ask(["bookmarks"]), { code: "42501", message: /nothing says which rows of bookmarks are this user's\. Say so here, \{ bookmarks: \{ where: sql`owner = \$\{userId\}` \} \}/ });
+  await assert.rejects(ask(["bookmarks"]), { code: "42501", message: /nothing says whose the rows of bookmarks are\. Say so here, \{ bookmarks: \{ where: sql`owner = \$\{userId\}` \} \}/ });
   await assert.rejects(ask({ bookmarks: {} }), { code: "42501" });
   await assert.rejects(ask({ bookmarks: { where: undefined } }), { code: "42501" });
   await assert.rejects(ask(["invoices"], sql), { code: "42501", message: /invoices has row-level security, which postgres goes past/ });
-  await assert.rejects(ask({ bookmarks: { where: sql`true` } }), /names no user, so everyone could change those rows/);
+  await assert.rejects(ask({ bookmarks: { where: sql`true` } }), /names no user, so its rows would be everyone's\. .*public: true/);
   await assert.rejects(ask({ bookmarks: { where: "owner = 'x'" } }), /is a condition in SQL/);
-  await assert.rejects(ask({ bookmarks: { were: sql`owner = ${ADA}` } }), /takes \{ where \}, and not were/);
-  await assert.rejects(ask({ bookmarks: true }), /bookmarks takes \{\} or/);
+  await assert.rejects(ask({ bookmarks: { were: sql`owner = ${ADA}` } }), /takes \{ where, columns, writable, deletable \}, or \{ public: true \}, and not were/);
+  await assert.rejects(ask({ bookmarks: true }), /bookmarks takes \{ where/);
   await assert.rejects(ask({ bookmarks: { where: sql`owner = ${undefined as never}` } }), /undefined/i);
   await assert.rejects(ask({ loose: { where: sql`title = ${"x"}` } }), { code: "42P16", message: /alter table loose add column id uuid primary key/ });
   await assert.rejects(ask({ maybe: { where: sql`b = ${"x"}` } }), { code: "42P16" });

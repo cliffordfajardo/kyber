@@ -1,20 +1,32 @@
 // The served tables as a device is to make them, read from the server's catalog as the user.
 import { createHash } from "node:crypto";
 import type { PendingQuery, Sql } from "../compat.ts";
-import { carried, SESSION } from "./library.ts";
+import { carried, refuse } from "./library.ts";
 import type { ColumnShape, Shape, TableShape } from "./wire.ts";
 
-/** What a table is synced with. */
+/** What the browser is given of a table. Nothing of it can be written until the route says what. */
 export interface SyncedTable {
   /**
    * Whose rows they are, as a condition: ``{ where: sql`owner = ${userId}` }``. It works as a policy's `using` does. A device
    * is sent the rows it holds for, may change only those, and may not leave one that it does not hold for. A table with
-   * row-level security needs none, and one it is given holds beside the policies.
+   * row-level security needs none. There, one says which of the user's rows to send, ``{ where: sql`not archived` }``,
+   * and what a write may leave is the policies' to say.
    */
   where?: PendingQuery<any>;
+  /** Everyone's to read, and nobody's to write: for a table that has no row-level security and needs none. */
+  public?: true;
+  /** The columns a device is sent, its key among them. Without it, every column the user may read. */
+  columns?: readonly string[];
+  /**
+   * The columns a user may write, in the rows they may write. With them, a user may add rows too: one's key is always
+   * theirs to give, and what the rest are is the server's to say, by its defaults and triggers.
+   */
+  writable?: readonly string[];
+  /** Users may delete the rows they may write. */
+  deletable?: boolean;
 }
-/** Which tables a device holds: by name, or by name with whose rows they are, or with a query that reads the rows of each to send. */
-export type Synced = readonly string[] | Record<string, SyncedTable | PendingQuery<any>>;
+/** Which tables a device holds, and views on them: by name, to read, or by name with what each is given. */
+export type Synced = readonly string[] | Record<string, SyncedTable>;
 interface Text {
   text: string;
   params: readonly unknown[];
@@ -29,6 +41,11 @@ export interface ServedTable extends TableShape {
   readonly from: Text;
   /** What holds for the rows this user may write, besides the policies. */
   readonly where: Text | undefined;
+  /** It must hold for a row as a write leaves it too, since no policy says so. */
+  readonly holds: boolean;
+  readonly public: boolean;
+  /** This user may be given ids for rows to add. */
+  readonly adds: boolean;
 }
 
 export interface Served {
@@ -50,7 +67,8 @@ interface Row {
   role: string;
   key: string[] | null;
   columns: Column[];
-  also: { kind: "c" | "u" | "x" | "f" | "i"; sql: string; columns: string[]; target: string | null }[] | null;
+  /** `uses` is the columns it needs, "" for the row as a whole, `there` those it needs of its target, and `calls` the app's functions. */
+  also: { kind: "c" | "u" | "x" | "f" | "i"; sql: string; uses: string[]; calls: string[]; target: string | null; there: string[] }[] | null;
   search_path: string;
   time_zone: string;
   styles: boolean;
@@ -65,10 +83,16 @@ interface Column {
   insertable: boolean;
   generated: boolean;
   expression: string | null;
-  /** The volatility of the database's own functions in the expression, the least stable. */
+  /** The volatility of the functions in the expression, the least stable. */
   calls: string | null;
-  /** Those functions. */
+  /** Those functions, the app's and the extensions'. */
   callees: string[];
+  /** One of them is security definer. */
+  definer: boolean;
+  /** It is another value each time. */
+  moves: boolean;
+  /** The columns in it, "" for the row as a whole. */
+  uses: string[];
   domain: string | null;
   sequence: string | null;
   enum: { schema: string; name: string; labels: string[] } | null;
@@ -96,7 +120,11 @@ select json_build_object(
       'generated', a.attgenerated <> '', 'expression', pg_get_expr(d.adbin, d.adrelid),
       'calls', (select max(p.provolatile) from pg_depend x join pg_proc p on p.oid = x.refobjid
         where x.classid = 'pg_attrdef'::regclass and x.objid = d.oid and x.refclassid = 'pg_proc'::regclass),
-      'callees', (select coalesce(json_agg(x.refobjid::text), '[]') from pg_depend x join pg_proc p on p.oid = x.refobjid where x.classid = 'pg_attrdef'::regclass and x.objid = d.oid and x.refclassid = 'pg_proc'::regclass),
+      'callees', (select coalesce(json_agg(x.refobjid::text), '[]') from pg_depend x where x.classid = 'pg_attrdef'::regclass and x.objid = d.oid and x.refclassid = 'pg_proc'::regclass),
+      'definer', exists (select from pg_depend x join pg_proc p on p.oid = x.refobjid where x.classid = 'pg_attrdef'::regclass and x.objid = d.oid and x.refclassid = 'pg_proc'::regclass and p.prosecdef),
+      -- By name, since Postgres records no use of its own functions.
+      'moves', exists (select from regexp_matches(pg_get_expr(d.adbin, d.adrelid), '([a-z_][a-z0-9_]*)[(]', 'g') m join pg_proc p on p.proname = m[1] where p.provolatile = 'v'),
+      'uses', (select coalesce(json_agg(coalesce(u.attname, '')), '[]') from pg_depend x left join pg_attribute u on u.attrelid = x.refobjid and u.attnum = x.refobjsubid and x.refobjsubid > 0 where x.classid = 'pg_attrdef'::regclass and x.objid = d.oid and x.refclassid = 'pg_class'::regclass and x.refobjid = c.oid),
       'domain', (select format('%I.%I', dn.nspname, dt.typname) from pg_type dt join pg_namespace dn on dn.oid = dt.typnamespace where dt.oid = a.atttypid and dt.typtype = 'd'),
       'sequence', coalesce(
         (select format('%I.%I', sn.nspname, s.relname) from pg_depend x join pg_class s on s.oid = x.objid join pg_namespace sn on sn.oid = s.relnamespace
@@ -120,30 +148,50 @@ select json_build_object(
       join pg_type e on e.oid = case when bt.typcategory = 'A' and bt.typelem <> 0 then bt.typelem else bt.oid end
       join pg_namespace en on en.oid = e.typnamespace
     where a.attrelid = c.oid and a.attnum > 0 and not a.attisdropped),
-  'also', (select json_agg(x) from (
-      select k.contype::text as kind, format('alter table %I.%I add constraint %I %s', n.nspname, c.relname, k.conname, pg_get_constraintdef(k.oid)) as sql,
-        array(select attname from pg_attribute where attrelid = c.oid and attnum = any(k.conkey)) as columns, nullif(k.confrelid, 0)::text as target
+  -- What each needs is from Postgres's own record of it. A constraint's index has some of a constraint's.
+  'also', (select json_agg(json_build_object('kind', x.kind, 'sql', x.sql, 'target', x.target, 'there', x.there,
+      'uses', (select coalesce(json_agg(distinct coalesce(a.attname, '')), '[]') from pg_depend d left join pg_attribute a on a.attrelid = d.refobjid and a.attnum = d.refobjsubid and d.refobjsubid > 0
+        where ((d.classid = 'pg_constraint'::regclass and d.objid = x.con) or (d.classid = 'pg_class'::regclass and d.objid = x.ind)) and d.refclassid = 'pg_class'::regclass and d.refobjid = c.oid),
+      'calls', (select coalesce(json_agg(distinct d.refobjid::text), '[]') from pg_depend d
+        where ((d.classid = 'pg_constraint'::regclass and d.objid = x.con) or (d.classid = 'pg_class'::regclass and d.objid = x.ind)) and d.refclassid = 'pg_proc'::regclass
+          and not exists (select from pg_depend e where e.classid = 'pg_proc'::regclass and e.objid = d.refobjid and e.deptype = 'e'))) order by x.kind, x.sql) from (
+      select k.contype::text as kind, format('alter table %I.%I add constraint %I %s', n.nspname, c.relname, k.conname, pg_get_constraintdef(k.oid)) as sql, k.oid as con, case when k.contype in ('u', 'x') then k.conindid end as ind,
+        nullif(k.confrelid, 0)::text as target, array(select attname from pg_attribute where attrelid = k.confrelid and attnum = any(k.confkey)) as there
       from pg_constraint k where k.conrelid = c.oid and k.contype in ('c', 'u', 'x', 'f') and k.conparentid = 0
       union all
-      select 'i', pg_get_indexdef(i.indexrelid), array(select attname from pg_attribute where attrelid = c.oid and attnum = any(i.indkey::int2[])), null
+      select 'i', pg_get_indexdef(i.indexrelid), null, i.indexrelid, null, '{}'
       from pg_index i join pg_class ic on ic.oid = i.indexrelid join pg_am am on am.oid = ic.relam
       where i.indrelid = c.oid and i.indisvalid and not i.indisprimary and am.amname in ('btree', 'hash', 'gin', 'gist', 'brin')
-        and not exists (select from pg_constraint k where k.conindid = i.indexrelid and k.conrelid = c.oid) order by 1, 2) x)
+        and not exists (select from pg_constraint k where k.conindid = i.indexrelid and k.conrelid = c.oid)) x)
 )::text as shape
 from pg_class c join pg_namespace n on n.oid = c.relnamespace where c.oid = to_regclass($1)`;
 
+/** What reads the session, which on a device is nobody's. */
+const SESSION = /\b(current_setting|current_user|session_user|current_role|user|current_catalog|current_database|current_schema|inet_client_addr|pg_backend_pid|txid_current|pg_current_xact_id)\b/i;
+
 const isQuery = (x: unknown): x is PendingQuery<any> => typeof (x as { then?: unknown } | null)?.then === "function";
+const isNames = (x: unknown): x is readonly string[] => Array.isArray(x) && x.every((n) => typeof n === "string");
+
+/** What a table is given, once it is what it should be. */
+function given(name: string, of: unknown): SyncedTable {
+  if (typeof of !== "object" || of === null || isQuery(of)) throw new TypeError(`syncTables(): ${name} takes { where, columns, writable, deletable }, or { public: true }`);
+  const { where, public: everyone, columns, writable, deletable, ...rest } = of as Record<string, unknown>;
+  const [other] = Object.keys(rest);
+  if (other !== undefined) throw new TypeError(`syncTables(): ${name} takes { where, columns, writable, deletable }, or { public: true }, and not ${other}`);
+  for (const [option, names] of Object.entries({ columns, writable })) if (names !== undefined && !isNames(names)) throw new TypeError(`syncTables(): ${name}'s ${option} is a list of its columns: { ${option}: ["title"] }`);
+  if (deletable !== undefined && typeof deletable !== "boolean") throw new TypeError(`syncTables(): ${name}'s deletable is true or false`);
+  if (everyone !== undefined && everyone !== true) throw new TypeError(`syncTables(): ${name}'s public is true, or left out`);
+  if (everyone && (where !== undefined || writable !== undefined || deletable)) throw new TypeError(`syncTables(): ${name} is public, for everyone to read and nobody to write, so it takes no where, writable or deletable`);
+  return of as SyncedTable;
+}
 
 /** The condition a table is given, and what is wrong with one that would not tell users apart. */
-function conditionOf(name: string, { where, ...rest }: SyncedTable, { rls }: Row): Text | undefined {
-  const [other] = Object.keys(rest);
-  if (other !== undefined) throw new TypeError(`syncTables(): ${name} takes { where }, and not ${other}`);
+function conditionOf(name: string, { where }: SyncedTable, { rls }: Row): Text | undefined {
   if (where === undefined) return undefined;
   if (!isQuery(where)) throw new TypeError(`syncTables(): ${name}'s where is a condition in SQL: { where: sql\`owner = \${userId}\` }`);
   const { text, parameters: params } = where;
   if (params.includes(undefined as never)) throw new TypeError(`syncTables(): a value in ${name}'s where is undefined`);
-  if (!rls && !params.length && !SESSION.test(text))
-    throw new TypeError(`syncTables(): ${name}'s where names no user, so everyone could change those rows. For rows that everyone reads and nobody changes, turn on row-level security with "create policy … for select using (true)"`);
+  if (!rls && !params.length && !SESSION.test(text)) throw new TypeError(`syncTables(): ${name}'s where names no user, so its rows would be everyone's. If they are, to read and not to write, say { ${name}: { public: true } }`);
   return { text: `(${text}\n)`, params };
 }
 
@@ -153,74 +201,72 @@ export function renumbered(text: string, by: number): string {
   return text.replace(/\be'(?:[^'\\]|''|\\[^])*'|'(?:[^']|'')*'|"(?:[^"]|"")*"|--.*|\/\*[^]*?\*\/|(\$(?:[a-z_]\w*)?\$)[^]*?\1|\$(\d+)/gi, (all, _tag, n) => (n === undefined ? all : `$${Number(n) + by}`));
 }
 
-/** The tables whose policies have been told of as passed over. */
-const told = new Set<string>();
-function passedOver(name: string, role: string): void {
-  if (told.has(name)) return;
-  told.add(name);
-  process.emitWarning(`syncTables(): ${name} has row-level security, which ${role} goes past, so only its \`where\` holds. For its policies too, give a client they apply to: { client: sql.as({ role, settings }) }`, "KyberWarning");
-}
-
-function refuse(code: string, message: string): Error {
-  return Object.assign(new Error(`syncTables(): ${message}`), { code });
-}
-
-/** Reads the served tables as the user, and refuses what a device could not hold or this user's policies do not cover. */
-export async function served(user: Sql, tables: Synced): Promise<Served> {
-  const asked: [string, SyncedTable | PendingQuery<any>][] = Array.isArray(tables) ? tables.map((t) => [t, {}]) : Object.entries((tables ?? {}) as Record<string, SyncedTable | PendingQuery<any>>);
-  if (!asked.length) throw new TypeError("syncTables() takes the tables a device holds: [\"todos\"], or { todos: { where: sql`owner = ${userId}` } }");
-  const rows = await Promise.all(
+/** Reads the served tables as the user, and refuses what a device could not hold or nothing says whose it is. */
+export async function served(user: Sql, tables: Synced, functions: readonly string[] = []): Promise<Served> {
+  if (!isNames(functions)) throw new TypeError('syncTables(): functions is a list of names: ["touch"]');
+  const asked: [string, SyncedTable][] = Array.isArray(tables) ? tables.map((t) => [t, {}]) : Object.entries((tables ?? {}) as Record<string, SyncedTable>).map(([name, of]) => [name, given(name, of)]);
+  if (!asked.length) throw new TypeError('syncTables() takes the tables a device holds: ["lists"], or { todos: { writable: ["title"] } }');
+  const read = await Promise.all(
     asked.map(async ([name, of]) => {
-      if (typeof of !== "object" && !isQuery(of)) throw new TypeError(`syncTables(): ${name} takes {} or { where: sql\`owner = \${userId}\` }`);
-      const query = isQuery(of) ? of : undefined;
-      const [[found] = [], picked] = await Promise.all([user.unsafe(CATALOG, [name]).values() as unknown as Promise<string[][]>, query && user.unsafe(query.text, query.parameters as never[]).describe()]);
+      const [found] = (await user.unsafe(CATALOG, [name]).values()) as unknown as string[][];
       if (!found) throw refuse("42P01", `there is no table ${name}, or its schema is not on this user's search_path`);
-      const row = JSON.parse(found[0]!) as Row;
-      return { row, name, query, where: query ? undefined : conditionOf(name, of as SyncedTable, row), picked: picked?.columns.map((c) => c.name as string) };
+      return { row: JSON.parse(found[0]!) as Row, name, of };
     }),
   );
+  const views = read.filter(({ row }) => row.kind === "v");
+  for (const { row, name, of } of views) {
+    if (Object.keys(of).length) throw new TypeError(`syncTables(): ${name} is a view, which shows the rows of the tables it reads: say on those what it is given`);
+    if (!row.columns.some((c) => c.readable)) throw refuse("42501", `${row.role} may not read the view ${name}`);
+  }
+  const rows = read.filter(({ row }) => row.kind !== "v").map((r) => ({ ...r, where: conditionOf(r.name, r.of, r.row) }));
+  if (!rows.length) throw new TypeError("syncTables() takes the tables a device holds, beside the views on them");
 
-  const oids = new Set(rows.map((r) => r.row.oid));
   const extensions = new Map<string, { name: string; schema: string }>();
   const enums = new Map<string, { schema: string; name: string; labels: string[] }>();
-  const also: Row["also"] = [];
   /** What a column's own expression comes to depends on which functions a device has. */
-  const expressed: { column: ColumnShape; of: Column }[] = [];
-  const hidden = new Set<string>();
+  const expressed: { column: ColumnShape; of: Column; visible: Visible; writable: boolean }[] = [];
+  /** The columns a device has of each table, by its oid. */
+  const has = new Map<string, Visible>();
 
-  const out = rows.map(({ row, name, query, where, picked }): ServedTable => {
+  const out = rows.map(({ row, name, of, where }): ServedTable => {
     if (row.kind !== "r" && row.kind !== "p") throw refuse("42809", `${name} is not a table: serve the tables beneath it`);
-    if (!row.rls) {
-      if (where) row.policies && passedOver(name, row.role);
-      else if (row.policies) throw refuse("42501", `${name} has row-level security, which ${row.role} goes past. Give a client its policies apply to: { client: sql.as({ role, settings }) }`);
-      else throw refuse("42501", `nothing says which rows of ${name} are this user's. Say so here, { ${name}: { where: sql\`owner = \${userId}\` } }, or turn on row-level security for it`);
-    }
+    if (row.policies && !row.rls) throw refuse("42501", `${name} has row-level security, which ${row.role} goes past. Give a client its policies apply to: { client: sql.as({ role, settings }) }`);
+    if (!row.policies && !where && !of.public)
+      throw refuse("42501", `nothing says whose the rows of ${name} are. Say so here, { ${name}: { where: sql\`owner = \${userId}\` } }, or that they are everyone's to read, { ${name}: { public: true } }, or turn on row-level security for it`);
     if (!row.styles) throw refuse("22023", "a device reads dates as Postgres's ISO DateStyle and the postgres IntervalStyle write them: set both on the database or the role");
     if (!row.key) throw refuse("42P16", `nothing tells the rows of ${name} apart, so a change made offline could reach the wrong one. Give it a key: alter table ${name} add column id uuid primary key default gen_random_uuid()`);
-    const columns = picked ? picked.map((n) => row.columns.find((c) => c.name === n) ?? n) : row.columns.filter((c) => c.readable);
-    for (const c of columns) if (typeof c === "string") throw refuse("42703", `the query for ${name} returns ${c}, which is no column of it: a device holds a table's rows as they are, and works out the rest itself`);
-    const known = columns as Column[];
-    for (const k of row.key) if (!known.some((c) => c.name === k)) throw refuse("42P16", `${name}'s key ${k} is ${picked ? "not among what its query returns" : `not readable by ${row.role}`}`);
-
-    for (const c of row.columns) if (!known.includes(c)) hidden.add(c.name);
+    for (const n of of.columns ?? []) {
+      const c = row.columns.find((c) => c.name === n);
+      if (!c) throw refuse("42703", `${name} has no column ${n}`);
+      if (!c.readable) throw refuse("42501", `${row.role} may not read ${name}.${n}`);
+    }
+    const known = row.columns.filter((c) => (of.columns ? of.columns.includes(c.name) : c.readable));
+    const visible: Visible = Object.assign(new Set(known.map((c) => c.name)), { whole: known.length === row.columns.length });
+    has.set(row.oid, visible);
+    for (const k of row.key) if (!visible.has(k)) throw refuse("42P16", `${name}'s key ${k} is ${of.columns ? "not among its columns" : `not readable by ${row.role}`}`);
+    const writable = [...(of.writable ?? [])];
+    for (const n of writable) {
+      const c = row.columns.find((c) => c.name === n);
+      if (!c) throw refuse("42703", `${name} has no column ${n} to write`);
+      if (!visible.has(n)) throw refuse("42703", `${name}.${n} is writable, and not among the columns this user is sent`);
+      if (c.generated) throw refuse("428C9", `${name}.${n} is generated, so nobody writes it`);
+    }
 
     const sequences = new Map<string, string>();
     const shaped = known.map((c): ColumnShape => {
       if (c.extension) extensions.set(c.extension.name, c.extension);
       else if (c.enum) enums.set(`${c.enum.schema}.${c.enum.name}`, c.enum);
-      else if (!c.builtin) throw refuse("0A000", `${name}.${c.name} is of type ${c.type}, a type of this database's own that a device cannot make. Leave it out of what ${row.role} may select, or serve the other columns: { ${name}: sql\`select … from ${name}\` }`);
+      else if (!c.builtin) throw refuse("0A000", `${name}.${c.name} is of type ${c.type}, a type of this database's own that a device cannot make. Name the others: { ${name}: { columns: [${known.filter((k) => k !== c).map((k) => JSON.stringify(k.name)).join(", ")}] } }`);
       const column: ColumnShape = { name: c.name, type: c.type, ...(c.sorted && { sorted: true }), notNull: c.not_null };
       if (c.generated) column.generated = null;
-      else if (!c.insertable) column.later = true;
+      else if (!c.insertable || (c.sequence && !writable.length)) column.later = true;
       else if (c.sequence) {
         column.ids = true;
         sequences.set(c.name, c.sequence);
       }
-      expressed.push({ column, of: c });
+      expressed.push({ column, of: c, visible, writable: writable.length > 0 });
       return column;
     });
-    const names = new Set(known.map((c) => c.name));
-    for (const a of row.also ?? []) if (a.columns.every((c) => names.has(c)) && (a.target === null || oids.has(a.target))) also.push(a);
     const sql = `${quote(row.schema)}.${quote(row.name)}`;
     return {
       id: `${row.schema}.${row.name}`,
@@ -228,29 +274,41 @@ export async function served(user: Sql, tables: Synced): Promise<Served> {
       name: row.name,
       columns: shaped,
       key: row.key,
+      writable,
+      deletable: of.deletable === true,
       sql,
       types: new Map(known.map((c) => [c.name, c.type])),
       sequences,
-      from: query ? { text: `(${query.text}\n)`, params: query.parameters } : where ? { text: `(select ${known.map((c) => `t.${quote(c.name)}`).join(", ")} from ${sql} t where ${where.text})`, params: where.params } : { text: sql, params: [] },
+      from: where ? { text: `(select ${known.map((c) => `t.${quote(c.name)}`).join(", ")} from ${sql} t where ${where.text})`, params: where.params } : { text: sql, params: [] },
       where,
+      holds: where !== undefined && !row.policies,
+      public: of.public === true,
+      adds: writable.length > 0 && row.columns.some((c) => c.insertable),
     };
   });
 
   return {
     tables: out,
     async shape() {
-      const library = await carried(user, [...oids], new Set(extensions.keys()), [...hidden]);
+      const library = await carried(user, has, functions, views.map((v) => v.row.oid), new Set(expressed.flatMap(({ of }) => of.domain ?? [])));
       for (const e of library.enums) enums.set(`${e.schema}.${e.name}`, e);
+      const runs = (calls: string[]) => calls.every((f) => library.functions.has(f));
+      const sees = (visible: Visible | undefined, uses: string[]) => visible !== undefined && uses.every((c) => (c === "" ? visible.whole : visible.has(c)));
       await Promise.all(
-        expressed.map(async ({ column, of: c }) => {
-          if (c.domain && library.first.domains.has(c.domain)) (column.domain = c.domain), (column.own = true);
+        expressed.map(async ({ column, of: c, visible, writable }) => {
+          if (c.domain && library.domains.has(c.domain)) (column.domain = c.domain), (column.own = true);
           if (c.expression === null || column.ids || column.later) return;
-          const here = c.callees.every((f) => library.first.functions.has(f)) && !SESSION.test(c.expression);
+          // Only a trigger of the app's adds a row here to a table nobody writes.
+          if (!c.generated && !writable && !functions.length) return void (column.later = true);
+          const here = runs(c.callees) && !SESSION.test(c.expression) && sees(visible, c.uses);
           if (here && c.callees.length) column.own = true;
           if (c.generated) column.generated = here ? c.expression : null;
-          else if (here) column.default = c.expression;
-          else if (c.calls === "v") c.type === "uuid" ? (column.default = "gen_random_uuid()") : (column.later = true);
+          else if (here) (column.default = c.expression), c.moves && (column.moves = true);
+          else if (c.calls === "v") c.type === "uuid" ? ((column.default = "gen_random_uuid()"), (column.moves = true)) : (column.later = true);
+          // What a security definer's function says is not this user's to know, short of a row the server lets them add.
+          else if (!writable || c.definer) column.later = true;
           else
+            // Its value for this user, which a row they add would show them.
             try {
               const [[value] = []] = (await user.unsafe(`select (${c.expression})::text`).values()) as unknown as (string | null)[][];
               if (value !== null && value !== undefined) column.default = `'${value.replaceAll("'", "''")}'::${c.type}`;
@@ -263,19 +321,24 @@ export async function served(user: Sql, tables: Synced): Promise<Served> {
       rows.forEach(({ row }, i) => {
         if (library.filled.has(row.oid)) for (const c of out[i]!.columns) if (c.notNull && c.default === undefined && !c.ids && c.generated === undefined && !row.key!.includes(c.name)) c.later = true;
       });
+      const also = rows.flatMap(({ row }, i) =>
+        (row.also ?? []).filter((a) => sees(has.get(row.oid), a.uses) && runs(a.calls) && (a.target === null || sees(has.get(a.target), a.there)) && (a.kind !== "c" || out[i]!.writable.length)),
+      );
       const shape = {
         search_path: rows[0]!.row.search_path,
         time_zone: rows[0]!.row.time_zone,
         extensions: [...extensions.values()],
         enums: [...enums.values()],
-        tables: out.map(({ id, schema, name, columns, key }): TableShape => ({ id, schema, name, columns, key })),
-        before: library.before,
-        after: library.after,
+        tables: out.map(({ id, schema, name, columns, key, writable, deletable }): TableShape => ({ id, schema, name, columns, key, writable, deletable })),
+        made: library.made,
         triggers: library.triggers,
         // A foreign key needs the unique constraint it points to.
-        also: [...also].sort((a, b) => Number(a.kind === "f") - Number(b.kind === "f")).map((a) => a.sql),
+        also: also.sort((a, b) => Number(a.kind === "f") - Number(b.kind === "f")).map((a) => a.sql),
       };
       return { hash: createHash("sha256").update(JSON.stringify(shape)).digest("base64url"), ...shape };
     },
   };
 }
+
+/** The columns a device has of a table. `whole`: all it has. */
+type Visible = ReadonlySet<string> & { whole: boolean };
