@@ -69,7 +69,10 @@ export interface Down {
 export interface Change {
   table: TableId;
   kind: "insert" | "update" | "delete";
-  key: string[];
+  /** The row's, by its columns' names. */
+  key: Record<string, string>;
+  /** The write of this device's that made the row, or gave it this key, where the server may not have taken it yet. */
+  needs?: number;
   /** The columns written, by name: a whole row inserted, or the columns an update changed. */
   new?: Record<string, Text>;
   /** What they were on the device: those an update changed, or the whole row deleted. */
@@ -102,7 +105,7 @@ export interface Answer {
   seq: number;
   refused?: Refusal;
   /** Columns another write had changed since the device read them, and that this one went over. */
-  conflicts?: { table: TableId; key: string[]; columns: Record<string, Text> }[];
+  conflicts?: { table: TableId; key: Record<string, string>; columns: Record<string, Text> }[];
 }
 
 /** Why the server refused a write: what Postgres says, less its message, which can quote rows the user may not read. */

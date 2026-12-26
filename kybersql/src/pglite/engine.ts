@@ -181,12 +181,17 @@ export class Engine {
     void this.#push();
   }
 
-  /** The network is back: whatever waits to try again, tries now, and what was asked on the old one, which may never say it is gone, is asked again. */
+  /** The network is back: what waits to try again does, and what was asked on the old one, which may never say it is gone, is asked again. */
   readonly #online = () => {
     for (const request of this.#requests) request.abort(new ConnectionError("CONNECTION_CLOSED", "The network came back, and what was asked before is asked again"));
+    this.#retry();
+  };
+
+  /** Whatever waits to try again, tries now. */
+  #retry(): void {
     this.#wake.resolve();
     this.#wake = deferred();
-  };
+  }
 
   // -------------------------------------------------------------------------------------------
   // What the tabs ask.
@@ -331,6 +336,7 @@ export class Engine {
       waiter.seq = Number(rows[0]!.seq);
       this.#marks.add(waiter.seq);
       this.#waiting.add(waiter);
+      this.#retry();
       void this.#push();
       await done.promise;
     } finally {
@@ -346,6 +352,8 @@ export class Engine {
       const unsent = await this.#unsentIn(tx);
       if (unsent && !force) throw Object.assign(new Error(`${unsent} of this device's writes have not reached the server and would be lost. sql.forget({ force: true }) loses them`), { code: "UNSENT_WRITES" });
       await tx.exec(CLEAR);
+      // A statement that already waits for this transaction to end would write where the next user reads.
+      await tx.exec("set default_transaction_read_only = on");
     });
     await this.close();
     const { dataDir } = this.#options;
@@ -412,13 +420,8 @@ export class Engine {
     return Object.fromEntries(Object.entries(values).map(([name, value]): [string, Typed] => [name, [fields?.get(name) ?? [name, 25, 0], value]]));
   }
 
-  #key(table: TableId, key: string[]): Record<string, Typed> {
-    const names = this.#shape?.tables.find((t) => t.id === table)?.key ?? [];
-    return this.#typed(table, Object.fromEntries(key.map((v, i) => [names[i] ?? String(i), v])));
-  }
-
   #raw(c: Change): RawChange {
-    return { table: c.table, kind: c.kind, key: this.#key(c.table, c.key), ...(c.new && { new: this.#typed(c.table, c.new) }), ...(c.old && { old: this.#typed(c.table, c.old) }) };
+    return { table: c.table, kind: c.kind, key: this.#typed(c.table, c.key), ...(c.new && { new: this.#typed(c.table, c.new) }), ...(c.old && { old: this.#typed(c.table, c.old) }) };
   }
 
   // -------------------------------------------------------------------------------------------
@@ -690,10 +693,10 @@ export class Engine {
         });
       for (const c of conflicts ?? []) {
         // Every value the transaction gave the row, the last of each column's: it may have written it more than once.
-        const mine = Object.assign({}, ...write.changes.filter((x) => x.table === c.table && String(x.key) === String(c.key)).map((x) => x.new));
+        const mine = Object.assign({}, ...write.changes.filter((x) => x.table === c.table && JSON.stringify(x.key) === JSON.stringify(c.key)).map((x) => x.new));
         const own = this.#typed(c.table, Object.fromEntries(Object.keys(c.columns).map((n) => [n, mine[n] ?? null])));
         const theirs = this.#typed(c.table, c.columns);
-        this.#emit({ event: "conflict", conflict: { table: c.table, key: this.#key(c.table, c.key), columns: Object.fromEntries(Object.keys(c.columns).map((n) => [n, { mine: own[n]!, theirs: theirs[n]! }])) } });
+        this.#emit({ event: "conflict", conflict: { table: c.table, key: this.#typed(c.table, c.key), columns: Object.fromEntries(Object.keys(c.columns).map((n) => [n, { mine: own[n]!, theirs: theirs[n]! }])) } });
       }
     }
     if (answers.answers.some((a) => a.refused)) {
@@ -718,7 +721,7 @@ export class Engine {
     const marks = [...this.#marks];
     const { rows } = await this.#db.query<{ seq: string; changes: string }>(
       `select seq::text,
-         json_agg(json_build_object('table', tab, 'kind', kind, 'key', key, 'new', new, 'old', old) order by id)::text as changes
+         json_agg(json_build_object('table', tab, 'kind', kind, 'key', key, 'new', new, 'old', old, 'needs', needs) order by id)::text as changes
        from kybersql.changes where seq > $1 and not cascaded group by seq order by kybersql.changes.seq limit $2`,
       [this.#settled, most],
     );
@@ -726,7 +729,7 @@ export class Engine {
     let bytes = 0;
     for (const { seq, changes } of rows) {
       if (writes.length && (bytes += changes.length) > BYTES_AT_ONCE) return writes;
-      const made = (JSON.parse(changes) as (Change & { new: Change["new"] | null; old: Change["old"] | null })[]).map(({ new: n, old: o, ...c }): Change => ({ ...c, ...(n && { new: n }), ...(o && { old: o }) }));
+      const made = (JSON.parse(changes) as object[]).map((c) => Object.fromEntries(Object.entries(c).filter(([, v]) => v !== null)) as unknown as Change);
       writes.push({ seq: Number(seq), changes: made });
     }
     // One asked for since goes with the writes made before it, once those all fit.

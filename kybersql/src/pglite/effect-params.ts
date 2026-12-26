@@ -95,6 +95,9 @@ function textOf(x: any, oid: number): string {
   return Object.is(x, -0) ? "-0" : String(x);
 }
 
+/** Whether a value, or one in a list, has its type named, and so may be none of that type's. */
+export const isNamed = (x: any): boolean => (Array.isArray(x) ? x.some(isNamed) : x?.[PARAMETER] === PARAMETER);
+
 export function boundAs(x: unknown): Bound {
   const { oid, value } = Array.isArray(x) ? typedArray(x) : typed(x);
   if (value === undefined) throw new TypeError("A value whose type is named is not undefined: a NULL is null");

@@ -119,6 +119,11 @@ test("Effect writes, fails, nests its transactions and batches on a device as on
       // A statement that cannot be sent keeps the whole batch back, and what failed was only the batch.
       const invalid = sql.batch([add(12), sql`select ${new Date(NaN)}`]);
       out.push(yield* sql.withTransaction(Effect.andThen(Effect.ignore(invalid), add(13))).pipe(Effect.exit, Effect.map(Exit.isSuccess)));
+      // So is a value that is none of the type it names, in a batch or alone.
+      let id = 20;
+      for (const value of [PgTypes.int2(32768), PgTypes.uuid("nope"), [PgTypes.date("2026-13-01")]])
+        for (const wrong of [sql.batch([add(12), sql`select ${value as never}`]), sql`select ${value as never}`])
+          out.push(yield* sql.withTransaction(Effect.andThen(Effect.ignore(wrong as Effect.Effect<unknown, SqlError.SqlError>), add(id++))).pipe(Effect.exit, Effect.map(Exit.isSuccess)));
       out.push(yield* sql.withTransaction(sql`show transaction_read_only`).pipe(Effect.provideService(SqlClient.BeginTransaction, "BEGIN READ\nONLY")));
       out.push(yield* Stream.runCollect(sql`select id from column_types order by id`.stream));
       out.push(Exit.hasDies(yield* Effect.exit(sql.withTransaction(first(watch(sql`select id from column_types`))))));

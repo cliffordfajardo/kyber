@@ -2,7 +2,7 @@
 import assert from "node:assert/strict";
 import { vector } from "@electric-sql/pglite-pgvector";
 import type { RefusedWrite } from "../src/pglite/index.ts";
-import { list, titles, until, url, World, worldOf } from "./pglite-server.ts";
+import { type EitherSql, list, titles, until, url, World, worldOf } from "./pglite-server.ts";
 
 const { live } = await worldOf("kyber_test_pglite_rows");
 
@@ -231,4 +231,110 @@ live("part of a table, by a query, and as many parameters as it needs", async (w
   await ada.sync();
   assert.deepEqual(await titles(ada), ["b"]);
   assert.deepEqual((await w.sql`select title, done, priority from todos order by title`).map((t) => [t.title, t.done, t.priority]), [["a", true, "low"], ["b", false, "low"]]);
+});
+
+live("a foreign key's cascade is made once on each side, where the user may not write the rows it reaches too", async (w) => {
+  await w.sql.unsafe(`create table parents (k int primary key);
+    create table kids (p int references parents on update cascade on delete cascade, n int, title text, primary key (p, n));
+    alter table parents enable row level security; alter table kids enable row level security;
+    create policy p on parents using (true); create policy k on kids for select using (true); grant all on parents, kids to kyber_test_pglite_user;
+    insert into parents values (1), (2), (5); insert into kids values (1, 11, 'a'), (2, 22, 'b'), (5, 55, 'c')`).simple();
+  w.tables = ["parents", "kids"];
+  const refused: RefusedWrite[] = [];
+  const ada = w.device("ada", { onRefused: (r) => void refused.push(r) });
+  await ada.sync();
+  w.offline();
+  // Two parents swap their keys, and a third goes.
+  await ada.begin(async (tx) => {
+    await tx`update parents set k = 3 where k = 1`;
+    await tx`update parents set k = 1 where k = 2`;
+    await tx`update parents set k = 2 where k = 3`;
+  });
+  await ada`delete from parents where k = 5`;
+  w.online();
+  await ada.sync();
+  assert.deepEqual(refused, []);
+  for (const sql of [ada, w.sql] as EitherSql[]) assert.deepEqual([...(await sql`select p, n from kids order by p`)], [{ p: 1, n: 22 }, { p: 2, n: 11 }]);
+});
+
+live("a write to a row whose own write is refused is refused too, and another's row with that key is left alone", async (w) => {
+  w.tables = ["counters"];
+  const refused: RefusedWrite[] = [];
+  const ada = w.device("ada", { onRefused: (r) => void refused.push(r) });
+  const theirs = w.as("ada");
+  await theirs`insert into counters (id, n) values (901, 1)`;
+  await ada.sync();
+  w.offline();
+  await ada`update counters set id = 902 where id = 901`;
+  await ada`insert into counters (id, n) values (903, 3)`;
+  await ada`update counters set n = 30 where id = 903`;
+  await ada`insert into counters (id, n) values (904, 4)`;
+  // More than one request holds, so that these are sent after the refusal has been heard.
+  for (let i = 0; i < 120; i++) await ada`update counters set n = n + 1 where id = 904`;
+  await ada`update counters set id = 905 where id = 903`;
+  await ada`update counters set n = 50 where id = 905`;
+  await ada`delete from counters where id = 902`;
+  await theirs`insert into counters (id, n) values (902, 2), (903, 0)`;
+  w.online();
+  await ada.sync();
+  assert.deepEqual(refused.map((r) => r.code), ["23505", "23505", "02000", "02000", "02000", "02000"]);
+  for (const sql of [ada, w.sql] as EitherSql[]) assert.deepEqual([...(await sql`select id, n from counters where id > 900 order by id`)], [{ id: 901, n: 1 }, { id: 902, n: 2 }, { id: 903, n: 0 }, { id: 904, n: 124 }]);
+});
+
+live("a write waiting as the table's primary key changes is made to its own row, or refused where nothing names that row now", async (w) => {
+  await w.sql.unsafe(`create table coords (a int, b int, v text, primary key (a, b));
+    alter table coords enable row level security; create policy p on coords using (true); grant all on coords to kyber_test_pglite_user;
+    insert into coords values (1, 2, 'old'), (2, 1, 'old')`).simple();
+  w.tables = ["coords"];
+  const refused: RefusedWrite[] = [];
+  const ada = w.device("ada", { onRefused: (r) => void refused.push(r) });
+  const rows = async () => (await w.sql`select a, v from coords order by a`).map((r) => [r.a, r.v]);
+  await ada.sync();
+  w.offline();
+  await ada`update coords set v = 'new' where a = 1`;
+  await w.sql.unsafe("alter table coords drop constraint coords_pkey, add primary key (b, a)").simple();
+  w.online();
+  await ada.sync();
+  assert.deepEqual([refused, await rows()], [[], [[1, "new"], [2, "old"]]]);
+  w.offline();
+  await ada`update coords set v = 'newer' where a = 1`;
+  await w.sql.unsafe("alter table coords drop constraint coords_pkey, add primary key (b)").simple();
+  w.online();
+  await ada.sync();
+  assert.deepEqual([refused.map((r) => r.code), await rows()], [["42703"], [[1, "new"], [2, "old"]]]);
+});
+
+live("a conflict tells rows apart whose keys read alike when joined", async (w) => {
+  await w.sql.unsafe(`create table pairs (a text, b text, v text, primary key (a, b));
+    alter table pairs enable row level security; create policy p on pairs using (true); grant all on pairs to kyber_test_pglite_user;
+    insert into pairs values ('a,b', 'c', 'old'), ('a', 'b,c', 'old')`).simple();
+  w.tables = ["pairs"];
+  const conflicts: unknown[] = [];
+  const ada = w.device("ada", { onConflict: ({ key, columns }) => void conflicts.push([key, columns]) });
+  await ada.sync();
+  w.offline();
+  await ada.begin(async (tx) => {
+    await tx`update pairs set v = 'first' where a = 'a,b'`;
+    await tx`update pairs set v = 'second' where a = 'a'`;
+  });
+  await w.sql`update pairs set v = 'other' where a = 'a,b'`;
+  w.online();
+  await ada.sync();
+  assert.deepEqual(conflicts, [[{ a: "a,b", b: "c" }, { v: { mine: "first", theirs: "other" } }]]);
+});
+
+live("a row made and given another key with no network is never seen under both as the server takes it", async (w) => {
+  const ada = w.device("ada");
+  await ada.sync();
+  const seen: string[][] = [];
+  await using lists = await ada<{ title: string }[]>`select title from lists order by title`.watch({ onValue: (rows) => void seen.push(rows.map((r) => r.title)) });
+  w.offline();
+  for (let i = 0; i < 9; i++) {
+    const id = crypto.randomUUID();
+    await ada`insert into lists ${ada({ id, title: `${i}` })}`;
+    await ada`update lists set id = ${crypto.randomUUID()}, title = ${`${i}, moved`} where id = ${id}`;
+  }
+  w.online();
+  await ada.sync();
+  assert.deepEqual(seen.filter((titles) => new Set(titles.map((t) => t[0])).size < titles.length), []);
 });

@@ -615,12 +615,8 @@ function client(p: Parts, end: (o?: { timeout?: number }) => Promise<void>, iden
   );
   // postgres.js's own, which would run as the client's own role whatever identity this sql has.
   if (as) for (const key of ["largeObject", "listen", "subscribe"]) delete sql[key];
-  madeFrom.set(sql, { root: () => (as ? client(p, end, undefined) : sql) as unknown as Sql, identity: as && identity, client: p });
   return sql;
 }
-
-/** The client each identity's `sql` was made from, and the identity: for `syncTables()`, which keeps its own table as the client and touches the app's as the user. */
-export const madeFrom = new WeakMap<object, { readonly root: () => Sql; readonly identity: Identity | undefined; readonly client: object }>();
 
 type Fn = (sql: PgSql) => unknown;
 type WatchFn = (this: Query, options?: object) => Promise<LiveQuery<unknown>>;

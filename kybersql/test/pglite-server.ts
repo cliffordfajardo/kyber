@@ -8,6 +8,7 @@ import { join } from "node:path";
 import { after, before, test } from "node:test";
 import { postgres, type Sql } from "../src/index.ts";
 import type { PgliteOptions, PgliteSql as DeviceSql, Sql as EitherSql } from "../src/pglite/index.ts";
+export type { EitherSql };
 import { postgres as device } from "../src/pglite/index.ts";
 import { syncTables, type SyncTablesOptions } from "../src/pglite/server.ts";
 import { dropWithWorker, liveSkip, sleep } from "./helpers.ts";
@@ -108,7 +109,7 @@ export class World {
       }
       if (!user) return void res.writeHead(401).end();
       if (req.method === "GET") streams.set(res, user), void res.on("close", () => streams.delete(res));
-      const answered = syncTables(res, { client: world.as(user), tables: world.tables, onError() {}, ...world.options });
+      const answered = syncTables(res, { client: world.as(user), user, tables: world.tables, onError() {}, ...world.options });
       if (req.method === "POST") answering.add(answered), void answered.finally(() => answering.delete(answered));
     });
     await new Promise<void>((up) => server.listen(0, "127.0.0.1", up));

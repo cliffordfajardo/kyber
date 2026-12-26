@@ -102,3 +102,25 @@ live("forget() in one tab is answered there, ends the others, and leaves nothing
     await sleep(0);
     assert.equal((await next`select from lists where title = 'unsent'`).length, 0);
   }));
+
+live("what another tab waits to write as forget() runs is not there for the next user, nor is a large object", async (w) => {
+  const dataDir = dir();
+  await tabs(w, dataDir, async (tab) => {
+    const [one, two] = [tab(), tab()];
+    await one.sync();
+    await two.sync();
+    await one`select lo_from_bytea(34567, 'private'::bytea)`;
+    const [begun, release] = [deferred<void>(), deferred<void>()];
+    const tx = one.begin(async (tx) => (await tx`select 1`, begun.resolve(), await release.promise));
+    await begun.promise;
+    const forgotten = two.forget();
+    await sleep(50);
+    const late = assert.rejects(async () => await one.unsafe("create table drafts as select 'private' as words"));
+    await sleep(50);
+    release.resolve();
+    await Promise.all([tx, forgotten, late]);
+  });
+  const bob = w.device("bob", { dataDir });
+  await bob.sync();
+  assert.deepEqual([...(await bob`select to_regclass('drafts') as drafts, (select count(*)::int from pg_largeobject_metadata) as objects`)], [{ drafts: null, objects: 0 }]);
+});

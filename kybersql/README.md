@@ -333,7 +333,7 @@ import { syncTables } from "kybersql/pglite/server";
 async function handler(req: Request) {                                // GET streams rows, POST takes writes
   const { userId } = await session(req);
   const client = sql.as({ role: "authenticated", settings: { "app.user_id": userId } });
-  return syncTables(req, { client, tables: ["lists", "todos"] });
+  return syncTables(req, { client, user: userId, tables: ["lists", "todos"] });
 }
 export { handler as GET, handler as POST };
 ```
@@ -403,11 +403,11 @@ await Effect.runPromise(program.pipe(Effect.provide(layer(sql))));
 
 - **Shared functions:** They can read the tables you sync, with SQL that needs no function or extension of yours. A count is of the rows the device holds, `current_user` is not the user, and a write the server will refuse succeeds on the device first. The device takes the server's time zone, and sorts text as a language does where the server does. `TransactionSql` is either's transaction, `Fragment` a piece of a query, and `PgliteSql` the browser's whole client, with `sync()`, `status` and `forget()`. `instanceof PostgresError`, from `kybersql/pglite`, holds for both clients' errors. `sse()` does not take a shared function's query yet.
 - **Tables:** The device makes its tables from the server's catalog. Each served table needs a primary key and row-level security that applies to the user's role. Instead of names, an object of queries serves part of each table: ``{ todos: client`select id, title from todos where not archived` }``. Together they are one live query, within its limits (100,000 rows and 8 MB by default).
-- **Users:** The browser's `pglite.user` names whose rows a device holds. It has to be the role or a setting of `sql.as()`, or the `sub` of a setting that holds a JWT's claims, or the device is turned away: what Ada wrote offline cannot go out as Bob.
-- **Writes:** Each transaction on the device is one on the server, run as the user and made once however often it is sent. If the server refuses it, the device undoes it and calls `pglite.onRefused`, keeping it until that handler has heard.
+- **Users:** The browser's `pglite.user` names whose rows a device holds. It has to be the `user` that `syncTables()` is given, or the device is turned away: what Ada wrote offline cannot go out as Bob. Take `user` and `client` from the same session, since `client` is who the reads and writes run as.
+- **Writes:** Each transaction on the device is one on the server, run as the user and made once however often it is sent. If the server refuses it, the device undoes it and calls `pglite.onRefused`, keeping it until that handler has heard. Later writes to a row it had made, or whose key it had changed, are refused with it. What a foreign key cascades to is left to the server's own.
 - **Conflicts:** An update sends only the columns it changed. For the same column, the last to arrive wins, and `pglite.onConflict` tells its writer what it replaced. `conflict: "refuse"` in `syncTables()` refuses it instead.
 - **Extensions:** `postgres(url, { pglite: { extensions: { vector } } })`, with `vector` from `@electric-sql/pglite-pgvector`, runs pgvector queries offline.
-- **State:** `sql.status` is `{ status, unsent, error }`. `sql.sync()` waits until earlier writes have reached the server and its commits are here, and `todos.sync()` until the result shows them. Both reject after `timeout` (10 s default), so with no network too. `sql.forget()` deletes the user's data from the device, for signing out.
+- **State:** `sql.status` is `{ status, unsent, error }`. `sql.sync()` waits until earlier writes have reached the server and its commits are here, and `todos.sync()` until the result shows them. Both reject after `timeout` (10 s default), so with no network too. `sql.forget()` deletes everything in the device's database, your own tables there too, for signing out.
 - **Limits:** `set n = n + 1` sends the resulting number, not the sum. The device has one connection, so use the `sql` that `begin()` gives you inside it. Cursors, `types`, `transform` and Standard Queries are not there yet, nor is Drizzle 1.0. The page needs https or localhost, and a service worker to open offline.
 
 The [offline example](../examples/offline/README.md) runs all of this.

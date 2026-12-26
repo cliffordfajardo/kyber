@@ -119,7 +119,7 @@ live("a write that arrives again while the first copy is still being made is mad
   const headers = { "kybersql-device": crypto.randomUUID(), "kybersql-user": "ada", authorization: "ada", "content-type": "application/json" };
   const post = async (writes: unknown[]) => (await fetch(w.url, { method: "POST", headers, body: JSON.stringify({ writes }) })).json();
   await post([]);
-  const insert = (seq: number, title: string) => ({ seq, changes: [{ table: "public.lists", kind: "insert", key: [crypto.randomUUID()], new: { title, owner: "ada" } }] });
+  const insert = (seq: number, title: string) => ({ seq, changes: [{ table: "public.lists", kind: "insert", key: { id: crypto.randomUUID() }, new: { title, owner: "ada" } }] });
   // Different keys, so that only the write's number says they are the same.
   let answers!: Promise<unknown[]>;
   await w.sql.begin(async (tx) => {
@@ -350,4 +350,17 @@ live("whatever the network does, every device and the server come to the same ro
   }
   assert.deepEqual([...(await w.sql`select title from writes where op = 'INSERT' group by title having count(*) > 1`)], [], `seed ${said}`);
   assert.deepEqual(problems, [], `seed ${said}`);
+});
+
+live("sync() tries at once, however long the device was to wait before it tried again", async (w) => {
+  const ada = w.device("ada");
+  await ada.sync();
+  w.offline();
+  await list(ada);
+  // Long enough that it tries every few seconds only.
+  await sleep(8000);
+  w.online();
+  const from = Date.now();
+  await ada.sync();
+  assert.ok(Date.now() - from < 1500, `${Date.now() - from} ms`);
 });

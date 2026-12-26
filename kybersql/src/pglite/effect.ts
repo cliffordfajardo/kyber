@@ -15,7 +15,7 @@ import { Effect, Layer, Option, Stream } from "effect";
 import { Reactivity } from "effect/reactivity";
 import { SqlClient, type SqlConnection, SqlError, Statement } from "effect/sql";
 import { decoderFor } from "../effect-values.ts";
-import { boundAs } from "./effect-params.ts";
+import { boundAs, isNamed } from "./effect-params.ts";
 import type { RawResult } from "./engine.ts";
 import type { PgliteSql } from "./index.ts";
 import { type Built, type Connection, connection, controls } from "./sql.ts";
@@ -148,7 +148,21 @@ class Held implements SqlConnection.Connection {
 
   /** What was read and what it is made into are one attempt: a value that cannot be read fails the statement. */
   #run<A>(operation: string, sql: string, params: readonly unknown[], read: (raw: RawResult) => A) {
-    return attempt(operation, async () => read(await this.#send(built(sql, params))));
+    return attempt(operation, async () => {
+      const statement = built(sql, params);
+      await this.#check(params);
+      return read(await this.#send(statement));
+    });
+  }
+
+  /** @effect/sql-pg refuses a value that is none of its named type's before it sends anything, so the transaction goes on. Here Postgres is asked. */
+  async #check(params: readonly unknown[]): Promise<void> {
+    if (!this.#tx) return;
+    for (const { oid, text } of params.filter(isNamed).map(boundAs)) {
+      if (text == null) continue;
+      const [[valid, type]] = (await this.#send({ text: "select pg_input_is_valid($1, t), t from format_type($2::text::oid, null) t", params: [{ oid: 25, text }, { oid: 25, text: String(oid) }] })).rows as [[string, string]];
+      if (valid !== "t") throw new TypeError(`${JSON.stringify(text)} is no value of type ${type}`);
+    }
   }
 
   async #send(statement: Built): Promise<RawResult> {
@@ -187,7 +201,10 @@ class Held implements SqlConnection.Connection {
       const all = statements.map(([sql, params]) => built(sql, params));
       if (all.some(({ text }) => controls(text, true))) throw new TypeError("A batch is one transaction, which no statement of it can end");
       const sent = async (on: Held) => (await Promise.all(all.map((statement) => on.#send(statement)))).map((raw) => rowsOf(raw));
-      if (this.#tx) return sent(this);
+      if (this.#tx) {
+        await this.#check(statements.flatMap(([, params]) => params));
+        return sent(this);
+      }
       const own = new Held(this.#on);
       own.#tx = this.#on.begin("");
       try {
