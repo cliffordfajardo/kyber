@@ -442,7 +442,7 @@ await Effect.runPromise(program.pipe(Effect.provide(layer(sql))));
 - **Conflicts:** An update sends only the columns it changed. For the same column, the last to arrive wins, and `pglite.onConflict` tells its writer what it replaced. `conflict: "refuse"` in `syncTables()` refuses it instead.
 - **Extensions:** `postgres(url, { pglite: { extensions: { vector } } })`, with `vector` from `@electric-sql/pglite-pgvector`, runs pgvector queries offline.
 - **State:** `sql.status` is `{ status, unsent, error }`. `sql.sync()` waits until earlier writes have reached the server and its commits are here, and `todos.sync()` until the result shows them. Both reject after `timeout` (10 s default), so with no network too. `sql.forget()` deletes everything in the device's database, your own tables there too, for signing out.
-- **Security:** [What is protected, and what is left to you](../docs/offline-security.md), with the two functions that let your tests hold it: `inspectSync()` and `sharedRows()`.
+- **Security:** Everything in the browser is the user's to read and change, so the server makes every check again. A request carries rows, never SQL. `inspectSync()` lists what a browser is sent and may write, and `sharedRows()` finds rows two users are both sent, for your tests to hold. How often a user may ask is your route's to limit. It has had no outside security review.
 - **Limits:** `set n = n + 1` sends the resulting number, not the sum. The device has one connection, so use the `sql` that `begin()` gives you inside it. Cursors, `types`, `transform` and Standard Queries are not there yet, nor is Drizzle 1.0. The page needs https or localhost, and a service worker to open offline.
 
 The [offline example](../examples/offline/README.md) runs all of this.

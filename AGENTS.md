@@ -15,7 +15,6 @@ Kyber makes any Postgres query live: its result now, then again after every comm
 | `docs/design.md` | How live queries work, and why |
 | `docs/protocol.md`, `conformance/` | The client protocol, what a client in any language implements, and the vectors every client must agree with (`conformance/generate.ts` writes them from a real worker; `kybersql/test/conformance.test.ts` checks kybersql against them). A change to a body's shape, the digest or the functions a client calls changes both |
 | `docs/quickstart.md`, `docs/should-i-use-this.md`, `docs/production.md` | The pages a new user reads: install to a first live query, Kyber beside the alternatives, and running it. Every command and output in them was run, so a change to what they show is run again |
-| `docs/offline-security.md` | What `syncTables()` protects and what it leaves to an app. A change to what a browser is sent or may write changes it |
 
 ## Setup
 
