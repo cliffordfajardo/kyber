@@ -1,5 +1,5 @@
-// The types Effect has codecs for, for the tests that hold kybersql's reading of them to Effect's: a server's live queries in
-// effect.test.ts, and a device in pglite-effect.test.ts.
+// The types Effect has codecs for, for pglite-effect.test.ts, which holds a device's reading of them to @effect/sql-pg's. The same
+// table as effect.test.ts's, so that Kyber's own test stays as it is.
 
 /** A value as the tests compare it: an Invalid Date, which no Date equals, as a word. */
 export function comparable(value: unknown): unknown {

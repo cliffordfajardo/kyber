@@ -6,7 +6,7 @@ import { SqlClient, SqlError, type Statement } from "effect/sql";
 import { watch as onServer } from "../src/effect.ts";
 import { layer, type LayerOptions, watch } from "../src/pglite/effect.ts";
 import { type Connection, connection } from "../src/pglite/sql.ts";
-import { comparable, EXPRESSIONS } from "./effect-types.ts";
+import { comparable, EXPRESSIONS } from "./pglite-effect-types.ts";
 import { sleep } from "./helpers.ts";
 import { tabs } from "./pglite-browser.ts";
 import { columnTypesOf } from "./pglite-column-types.ts";
