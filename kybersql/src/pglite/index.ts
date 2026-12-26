@@ -456,12 +456,14 @@ export function postgres(url: string, options: Options = {}): PgliteSql {
     },
   );
   const own: Connection = {
-    begin,
+    begin: (mode) => begin(normal(mode)),
     end: (tx, commit) => host.call("end", { tx, commit }).finally(() => transactions--),
-    async query(text, args, tx) {
-      const sent = call(build({ [isTemplate]: true, strings: [text], args, tagged: false }), false, tx);
-      return resultOf((await (tx === undefined ? patiently(sent) : sent)) as RawResult, false);
+    query: async (text, args, tx) => resultOf(await own.run(build({ [isTemplate]: true, strings: [text], args, tagged: false }), tx), false),
+    async run(built, tx) {
+      const sent = call(built, false, tx) as Promise<RawResult>;
+      return tx === undefined ? patiently(sent) : sent;
     },
+    watch: (built, signal, read) => openWatch(built, { signal }, { read }),
   };
   Object.defineProperty(sql, connection, { value: own });
   Object.defineProperty(sql, "status", { get: () => status, enumerable: true });

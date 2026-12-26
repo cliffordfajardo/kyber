@@ -3,6 +3,8 @@
 // `` sql`…` `` the same statement is written again here, from its src/build.js and src/types.js at the
 // version package.json pins; test/pglite-sql.test.ts holds the two together.
 import type { AdaptedQuery } from "../adapted.ts";
+import type { RawResult } from "./engine.ts";
+import type { LocalLiveQuery } from "./index.ts";
 
 /**
  * What the server or the device's own Postgres refused, its fields under postgres.js's names. What kybersql's
@@ -81,12 +83,15 @@ export interface Template {
   readonly raw?: Raw | undefined;
 }
 
-/** What a dialect that runs transactions itself is given (kysely.ts): the device's connection, without `begin()`'s function. */
+/** What a library that runs transactions itself is given (kysely.ts, effect.ts): the device's connection, without `begin()`'s function. */
 export const connection = Symbol("connection");
 export interface Connection {
   begin(mode: string): Promise<string>;
   end(tx: string, commit: boolean): Promise<void>;
   query(text: string, parameters: readonly unknown[], tx?: string): Promise<Record<string, unknown>[] & { count: number; command: string }>;
+  /** For a library with its own reading of each type: values go in and come out as Postgres's text. */
+  run(built: Built, tx?: string): Promise<RawResult>;
+  watch(built: Built, signal: AbortSignal, read: (raw: RawResult) => (row: RawResult["rows"][number]) => unknown): Promise<Pick<LocalLiveQuery<any>, "data" | "batches">>;
 }
 
 export const isTemplate = Symbol("template");
@@ -339,6 +344,8 @@ const ARRAYS: Record<number, number> = {
   3802: 3807, 3904: 3905, 3906: 3907, 3908: 3909, 3910: 3911, 3912: 3913, 3926: 3927,
 };
 const ELEMENTS = new Map(Object.entries(ARRAYS).map(([element, array]) => [array, Number(element)]));
+/** The type of an array of these, of the types every Postgres has. */
+export const arrayOf = (oid: number): number | undefined => ARRAYS[oid];
 /** The type of an array's elements, of the types every Postgres has; 0 for one that is no array. */
 export const elementOf = (oid: number): number => ELEMENTS.get(oid) ?? 0;
 const delimiter = (element: number) => (element === 603 ? ";" : ",");

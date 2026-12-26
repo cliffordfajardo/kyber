@@ -384,6 +384,23 @@ const { data } = useLive(live(db.select().from(todos)), sql);         // in Reac
 
 For Kysely, `new Kysely({ dialect: dialect(sql) })` with `dialect` from `kybersql/pglite/kysely`, and `live` and `liveQueries` from `kybersql/kysely`.
 
+Effect SQL runs on the device through `layer(sql)`, which provides the `SqlClient` an Effect asks for. Its rows are those [@effect/sql-pg](#effect) gives on a server, so an Effect that takes `SqlClient` is shared, and `watch()` is its live query:
+
+```ts
+import { Effect, Stream } from "effect";
+import { SqlClient } from "effect/sql";
+import { layer, watch } from "kybersql/pglite/effect";                // on a server: PgClient.layer(), and watch from kybersql/effect
+
+const program = Effect.gen(function* () {
+  const db = yield* SqlClient.SqlClient;
+  yield* db.withTransaction(db`insert into todos ${db.insert({ list_id, title })}`);
+  yield* Stream.runForEach(watch(db<Todo>`select * from todos`), (rows) => Effect.sync(() => render(rows)));
+});
+await Effect.runPromise(program.pipe(Effect.provide(layer(sql))));
+```
+
+`layer(sql, { transformResultNames, transformQueryNames, transformJson })` takes the options `PgClient.layer()` does. An interrupt ends a wait for a transaction, but a write already sent may still be made. JSON goes as `JSON.stringify(value)`, since `sql.json()` is `PgClient`'s alone, and `reserve` fails: the device has one connection.
+
 - **Shared functions:** They can read the tables you sync, with SQL that needs no function or extension of yours. A count is of the rows the device holds, `current_user` is not the user, and a write the server will refuse succeeds on the device first. The device takes the server's time zone, and sorts text as a language does where the server does. `TransactionSql` is either's transaction, `Fragment` a piece of a query, and `PgliteSql` the browser's whole client, with `sync()`, `status` and `forget()`. `instanceof PostgresError`, from `kybersql/pglite`, holds for both clients' errors. `sse()` does not take a shared function's query yet.
 - **Tables:** The device makes its tables from the server's catalog. Each served table needs a primary key and row-level security that applies to the user's role. Instead of names, an object of queries serves part of each table: ``{ todos: client`select id, title from todos where not archived` }``. Together they are one live query, within its limits (100,000 rows and 8 MB by default).
 - **Users:** The browser's `pglite.user` names whose rows a device holds. It has to be the role or a setting of `sql.as()`, or the `sub` of a setting that holds a JWT's claims, or the device is turned away: what Ada wrote offline cannot go out as Bob.
@@ -391,7 +408,7 @@ For Kysely, `new Kysely({ dialect: dialect(sql) })` with `dialect` from `kybersq
 - **Conflicts:** An update sends only the columns it changed. For the same column, the last to arrive wins, and `pglite.onConflict` tells its writer what it replaced. `conflict: "refuse"` in `syncTables()` refuses it instead.
 - **Extensions:** `postgres(url, { pglite: { extensions: { vector } } })`, with `vector` from `@electric-sql/pglite-pgvector`, runs pgvector queries offline.
 - **State:** `sql.status` is `{ status, unsent, error }`. `sql.sync()` waits until earlier writes have reached the server and its commits are here, and `todos.sync()` until the result shows them. Both reject after `timeout` (10 s default), so with no network too. `sql.forget()` deletes the user's data from the device, for signing out.
-- **Limits:** `set n = n + 1` sends the resulting number, not the sum. The device has one connection, so use the `sql` that `begin()` gives you inside it. Cursors, `types`, `transform`, Standard Queries and Effect are not there yet, nor is Drizzle 1.0. The page needs https or localhost, and a service worker to open offline.
+- **Limits:** `set n = n + 1` sends the resulting number, not the sum. The device has one connection, so use the `sql` that `begin()` gives you inside it. Cursors, `types`, `transform` and Standard Queries are not there yet, nor is Drizzle 1.0. The page needs https or localhost, and a service worker to open offline.
 
 The [offline example](../examples/offline/README.md) runs all of this.
 
@@ -559,7 +576,7 @@ Optional peer version: `effect` 4.2.1 or later. These setups fail with an explic
 | Refused | Instead |
 | --- | --- |
 | `watch()` inside `sql.withTransaction` | Watch outside it |
-| Another driver's `SqlClient` | `PgClient` from `@effect/sql-pg` |
+| Another driver's `SqlClient` | `PgClient` from `@effect/sql-pg`, or [`kybersql/pglite/effect`](#offline) in a browser |
 | A `PgClient` made with `types` | A client without custom codecs |
 | `maxConnections: 1` | 2 or more, since the live queries' listener holds one connection |
 | `regclass` and `record` columns | Select the `oid`, or the record's fields |
