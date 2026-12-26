@@ -12,7 +12,7 @@ execFileSync(process.execPath, [tsc, "-p", join(root, config)], { stdio: "inheri
 // A module written in JavaScript, and its declarations, as they are.
 for (const name of readdirSync(join(root, "src")))
   if (name.endsWith(".js")) for (const file of [name, name.replace(/\.js$/, ".d.ts")]) copyFileSync(join(root, "src", file), join(dist, file));
-for (const name of readdirSync(dist)) {
+for (const name of readdirSync(dist, { recursive: true })) {
   if (!name.endsWith(".d.ts")) continue;
   const file = join(dist, name);
   writeFileSync(file, readFileSync(file, "utf8").replace(/(from |import\()"(\.\.?\/[^"]+)\.ts"/g, '$1"$2.js"'));

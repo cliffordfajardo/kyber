@@ -343,6 +343,110 @@ export default {
 - **Connections aren't shared:** A Worker can't use a connection another request opened, so each viewer holds one or two of its own. Serve a page with many viewers from a regular server, where they share one live query.
 - **TLS needs a public certificate:** Workers check the certificate even with `sslmode=require`, and only trust public authorities.
 
+### Offline
+
+`kybersql/pglite` is the same `sql` on a Postgres in the browser ([PGlite](https://pglite.dev), an optional peer). It reads and writes with no network, and syncs with yours through a route that `syncTables()` answers:
+
+```ts
+import { syncTables } from "kybersql/pglite/server";
+
+async function handler(req: Request) {                                // GET streams rows, POST takes writes
+  const { userId } = await session(req);
+  const client = sql.as({ role: "authenticated", settings: { "app.user_id": userId } });
+  return syncTables(req, {
+    client,
+    user: userId,
+    tables: {
+      labels: {},                                                      // to read
+      todos: { writable: ["list_id", "title", "done"], deletable: true },
+    },
+  });
+}
+export { handler as GET, handler as POST };
+```
+
+```ts
+import { postgres } from "kybersql/pglite";
+
+const sql = postgres("/api/sync", { pglite: { user: userId } });      // returns at once
+
+await sql`insert into todos ${sql({ list_id, title })}`;              // saved locally, and sent when it can be
+await using todos = await sql`select * from todos order by created_at`.watch({ key: (t) => t.id, onValue: render });
+```
+
+Until you say more, a table is one to read. `writable` names the columns a user may write, and a write to another fails at once locally and again on the server, so a column added next year is not one your users can set.
+
+Options go under `pglite`, which holds what is new in this client. Outside it a name would mean what it means to postgres.js, where `user` is a database role, so anything else throws.
+
+In React, `useLive()` from `kybersql/pglite/react` takes the query where `kybersql/react`'s takes a URL, and returns the same `{ data, status, error }`. It needs no dependency list, and components that read one query share it:
+
+```tsx
+import { useLive } from "kybersql/pglite/react";
+
+const { data: todos, error } = useLive(sql<Todo[]>`select * from todos where list_id = ${id}`);
+```
+
+A function that takes `Sql` from `kybersql/pglite` runs on your server too, since that type is what both clients do:
+
+```ts
+import type { Sql } from "kybersql/pglite";                           // not from "kybersql", whose Sql is a server's alone
+
+export const openTodos = (sql: Sql, listId: string) =>
+  sql<Todo[]>`select * from todos where list_id = ${listId} and not done`;
+
+await openTodos(sql.as(user), listId);                                // server
+const { data } = useLive(openTodos(sql, listId));                     // browser
+```
+
+Drizzle and Kysely run in the browser too, and [`live()`](#drizzle-and-kysely) watches their queries there as on a server. Only how `db` is made differs, so a function that takes `db` is shared:
+
+```tsx
+import { live } from "kybersql/drizzle";
+import { drizzle } from "kybersql/pglite/drizzle";                    // not drizzle-orm/postgres-js, which needs Node
+
+const db = drizzle(sql, { schema });
+
+await db.insert(todos).values({ listId, title });                     // saved locally, and sent when it can be
+await using open = await sql.watch(live(db.select().from(todos)), { onValue: render });
+const { data } = useLive(live(db.select().from(todos)), sql);         // in React, with the sql that runs it
+```
+
+For Kysely, `new Kysely({ dialect: dialect(sql) })` with `dialect` from `kybersql/pglite/kysely`, and `live` and `liveQueries` from `kybersql/kysely`.
+
+Effect SQL runs in the browser through `layer(sql)`, which provides the `SqlClient` an Effect asks for. Its rows are those [@effect/sql-pg](#effect) gives on a server, so an Effect that takes `SqlClient` is shared, and `watch()` is its live query:
+
+```ts
+import { Effect, Stream } from "effect";
+import { SqlClient } from "effect/sql";
+import { layer, watch } from "kybersql/pglite/effect";                // on a server: PgClient.layer(), and watch from kybersql/effect
+
+const program = Effect.gen(function* () {
+  const db = yield* SqlClient.SqlClient;
+  yield* db.withTransaction(db`insert into todos ${db.insert({ list_id, title })}`);
+  yield* Stream.runForEach(watch(db<Todo>`select * from todos`), (rows) => Effect.sync(() => render(rows)));
+});
+await Effect.runPromise(program.pipe(Effect.provide(layer(sql))));
+```
+
+`layer(sql, { transformResultNames, transformQueryNames, transformJson })` takes the options `PgClient.layer()` does. An interrupt ends a wait for a transaction, but a write already sent may still be made. JSON goes as `JSON.stringify(value)`, since `sql.json()` is `PgClient`'s alone, and `reserve` fails: the local database has one connection.
+
+- **Shared functions:** They can read the tables you sync, with the functions and views you name (below). A count is of the rows held locally, `current_user` is not the user and `current_setting('app.user_id')` is empty, and a write the server will refuse succeeds locally first. The local database takes the server's time zone, and sorts text as a language does where the server does. `TransactionSql` is either's transaction, `Fragment` a piece of a query, and `PgliteSql` this whole client, with `sync()`, `status`, `unsent`, `error` and `forget()`. `instanceof PostgresError`, from `kybersql/pglite`, holds for both clients' errors. `sse()` does not take a shared function's query yet.
+- **Tables:** The local database makes its tables from the server's catalog, so there is no second schema to keep. Each needs a primary key, or a unique one that is never null. Together they are one live query, within its limits (100,000 rows and 8 MB by default).
+- **Whose rows:** Row-level security says it where a table has it. Say it in the route for one that has none: ``bookmarks: { where: sql`owner = ${userId}`, writable: ["title"] }``. A user is then sent the rows the `where` holds for, may write only those, and may not leave one it does not hold for. A table for everyone to read and nobody to write is `prices: { public: true }`. A table with none of the three is refused, and so is a `client` that goes past a table's policies.
+- **What a user may write:** The columns in `writable`, in the rows they may write, and `deletable: true` for deletes. A new row's key is theirs to give where a default makes it up, a `uuid` say, and the server hands out those of a sequence. List any other key column like the rest. What the other columns of a new row hold is your defaults' and triggers' to say: with `created_at` not listed, its time is when the server heard, and listed, when it was written offline. In a table with no row-level security, list `owner` or give it a default, so that the `where` holds.
+- **Part of a table:** `columns: ["id", "title"]` sends only those, and no index, check, default or generated column that speaks of the others. On a table with row-level security, a `where` picks which of the user's rows to send, ``where: sql`not archived` ``, and the policies alone say what they may write.
+- **Your own SQL:** Name the functions, procedures and views the local database is to have, `tables: ["todos", "open_todos"], functions: ["touch"]`, and they work there as they are. A trigger runs there where its function is named, so a `before update` trigger sets `updated_at` with no network, and every trigger still runs on the server. A function named is sent whole, comments and all, for any user to read. One that is `security definer` cannot be named, nor can an extension's or a view of a table that is not synced.
+- **Triggers:** The server is sent what a statement asked for, not what the local triggers made of it, and its own triggers do that work again. What one makes up, a random code say, becomes the server's when the write arrives. Writes arrive a row at a time, so a `for each statement` trigger runs there once for each row: have it recount, not add one.
+- **Users:** `pglite.user` names whose rows the local database holds. It has to be the `user` that `syncTables()` is given, or it is turned away: what Ada wrote offline cannot go out as Bob. Take `user` and `client` from the same session, since `client` is who the reads and writes run as.
+- **Writes:** Each local transaction is one on the server, run as the user and made once however often it is sent. One the server refuses is undone locally, and kept until `pglite.onRefused` has heard of it. Later writes to a row it had made, or whose key it had changed, are refused with it. What a foreign key cascades to is left to the server's own.
+- **Conflicts:** An update sends only the columns it changed. For the same column, the last to arrive wins, and `pglite.onConflict` tells its writer what it replaced. `conflict: "refuse"` in `syncTables()` refuses it instead.
+- **Extensions:** `postgres(url, { pglite: { extensions: { vector } } })`, with `vector` from `@electric-sql/pglite-pgvector`, runs pgvector queries offline.
+- **State:** `sql.status` is `"live"` while the server is followed and `"connecting"` with no network, `sql.unsent` counts the transactions still to send, and `sql.error` says what went wrong. `pglite.onStatus` hears of all three. `sql.sync()` waits until earlier writes have reached the server and its commits are here, and `todos.sync()` until the result shows them. Both reject after `timeout` (10 s default), so with no network too. `sql.forget()` deletes everything in the local database, your own tables there too, for signing out.
+- **Security:** Everything in the local database is the user's to read and change, so the server makes every check again. A request carries rows, never SQL. `inspectSync()` lists what a user is sent and may write, and `sharedRows()` finds rows two users are both sent, for your tests to hold. How often a user may ask is your route's to limit. It has had no outside security review.
+- **Limits:** `set n = n + 1` sends the resulting number, not the sum. The local database has one connection, so use the `sql` that `begin()` gives you inside it. Cursors, `types`, `transform` and Standard Queries are not there yet, nor is Drizzle 1.0. The page needs https or localhost, and a service worker to open offline.
+
+The [offline example](../examples/offline/README.md) runs all of this.
+
 ### Watch options
 
 Use `sql.watch` with a tagged template, SQL string, `sql\`…\`` query, or Standard Query (or call `.watch(options)` on any `sql\`…\`` query). It resolves once the initial result arrives:
@@ -507,7 +611,7 @@ Optional peer version: `effect` 4.2.1 or later. These setups fail with an explic
 | Refused | Instead |
 | --- | --- |
 | `watch()` inside `sql.withTransaction` | Watch outside it |
-| Another driver's `SqlClient` | `PgClient` from `@effect/sql-pg` |
+| Another driver's `SqlClient` | `PgClient` from `@effect/sql-pg`, or [`kybersql/pglite/effect`](#offline) in a browser |
 | A `PgClient` made with `types` | A client without custom codecs |
 | `maxConnections: 1` | 2 or more, since the live queries' listener holds one connection |
 | `regclass` and `record` columns | Select the `oid`, or the record's fields |

@@ -61,5 +61,5 @@ test("the client loads from a module with no address, and an error there names t
 });
 
 test("a timer is unreferenced through unref(), which takes a runtime's whose timers are numbers", () => {
-  for (const file of readdirSync(src)) if (file !== "timers.ts") assert.doesNotMatch(readFileSync(new URL(file, src), "utf8"), /\.unref\b/, file);
+  for (const file of readdirSync(src, { recursive: true, encoding: "utf8" })) if (file.endsWith(".ts") && file !== "timers.ts") assert.doesNotMatch(readFileSync(new URL(file, src), "utf8"), /\.unref\b/, file);
 });
