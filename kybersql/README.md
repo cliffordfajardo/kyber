@@ -369,6 +369,21 @@ await openTodos(sql.as(user), listId);                                // server
 const { data } = useLive(openTodos(sql, listId));                     // browser
 ```
 
+Drizzle and Kysely run on the device too, and [`live()`](#drizzle-and-kysely) watches their queries there as on a server. Only how `db` is made is the browser's own, so a function that takes `db` is shared:
+
+```tsx
+import { live } from "kybersql/drizzle";
+import { drizzle } from "kybersql/pglite/drizzle";                    // not drizzle-orm/postgres-js, which needs Node
+
+const db = drizzle(sql, { schema });
+
+await db.insert(todos).values({ listId, title });                     // on the device, and sent when it can be
+await using open = await sql.watch(live(db.select().from(todos)), { onValue: render });
+const { data } = useLive(live(db.select().from(todos)), sql);         // in React, with the sql that runs it
+```
+
+For Kysely, `new Kysely({ dialect: dialect(sql) })` with `dialect` from `kybersql/pglite/kysely`, and `live` and `liveQueries` from `kybersql/kysely`.
+
 - **Shared functions:** They can read the tables you sync, with SQL that needs no function or extension of yours. A count is of the rows the device holds, `current_user` is not the user, and a write the server will refuse succeeds on the device first. The device takes the server's time zone, and sorts text as a language does where the server does. `TransactionSql` is either's transaction, `Fragment` a piece of a query, and `PgliteSql` the browser's whole client, with `sync()`, `status` and `forget()`. `instanceof PostgresError`, from `kybersql/pglite`, holds for both clients' errors. `sse()` does not take a shared function's query yet.
 - **Tables:** The device makes its tables from the server's catalog. Each served table needs a primary key and row-level security that applies to the user's role. Instead of names, an object of queries serves part of each table: ``{ todos: client`select id, title from todos where not archived` }``. Together they are one live query, within its limits (100,000 rows and 8 MB by default).
 - **Users:** The browser's `pglite.user` names whose rows a device holds. It has to be the role or a setting of `sql.as()`, or the `sub` of a setting that holds a JWT's claims, or the device is turned away: what Ada wrote offline cannot go out as Bob.
@@ -376,7 +391,7 @@ const { data } = useLive(openTodos(sql, listId));                     // browser
 - **Conflicts:** An update sends only the columns it changed. For the same column, the last to arrive wins, and `pglite.onConflict` tells its writer what it replaced. `conflict: "refuse"` in `syncTables()` refuses it instead.
 - **Extensions:** `postgres(url, { pglite: { extensions: { vector } } })`, with `vector` from `@electric-sql/pglite-pgvector`, runs pgvector queries offline.
 - **State:** `sql.status` is `{ status, unsent, error }`. `sql.sync()` waits until earlier writes have reached the server and its commits are here, and `todos.sync()` until the result shows them. Both reject after `timeout` (10 s default), so with no network too. `sql.forget()` deletes the user's data from the device, for signing out.
-- **Limits:** `set n = n + 1` sends the resulting number, not the sum. The device has one connection, so use the `sql` that `begin()` gives you inside it. Cursors, `types`, `transform`, Standard Queries and the ORM adapters are not there yet. The page needs https or localhost, and a service worker to open offline.
+- **Limits:** `set n = n + 1` sends the resulting number, not the sum. The device has one connection, so use the `sql` that `begin()` gives you inside it. Cursors, `types`, `transform`, Standard Queries and Effect are not there yet, nor is Drizzle 1.0. The page needs https or localhost, and a service worker to open offline.
 
 The [offline example](../examples/offline/README.md) runs all of this.
 
